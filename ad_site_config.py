@@ -94,6 +94,9 @@ def main():
             body = e.read().decode("utf-8", "replace")
             print(f"[DEBUG] HTTP {e.code} {url}: {body[:300]!r}", file=sys.stderr)
             return url, body
+        except Exception as e:
+            print(f"[ERROR] 请求失败 {url}: {e}", file=sys.stderr)
+            return url, ""
 
     # 登录
     _, html = fetch(BASE + "/login/")

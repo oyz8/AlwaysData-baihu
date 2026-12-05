@@ -37,7 +37,7 @@ bash <(curl -sL https://raw.githubusercontent.com/oyz8/AlwaysData-baihu/main/ins
 4) 卸载（删除面板程序与数据）
 ```
 
-选「全新安装」时还会列出最近几个白虎版本让你挑（回车=最新版，也可手动输入版本号）。改站点那步若没带凭据，脚本会交互询问后台邮箱/密码（密码不回显，回车跳过走手动）。免交互时用环境变量选模式：`INSTALL_MODE=fresh|restore|upgrade|uninstall`，版本用 `BAIHU_VERSION=vX.Y.Z` 指定。
+选「全新安装」时还会列出最近几个白虎版本让你挑（回车=最新版，选 0 手动输入版本号）。装完主程序后会先问是否开启自动备份，开启才继续问备份仓库、生成 Deploy Key 并验证仓库可达（不可达会停下来让你先加公钥）；仓库里真有备份时全新装自动还原、升级才询问。改站点那步会问自动修改还是手动操作，选自动才询问后台邮箱/密码（密码不回显）。免交互时用环境变量选模式：`INSTALL_MODE=fresh|restore|upgrade|uninstall`，版本用 `BAIHU_VERSION=vX.Y.Z` 指定。
 
 想免交互一次跑完，也可以把参数带在命令里：
 
