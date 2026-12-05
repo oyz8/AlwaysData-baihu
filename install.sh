@@ -154,6 +154,12 @@ os.makedirs(tmp, exist_ok=True)
 with zipfile.ZipFile(zpath) as z:
     z.extractall(tmp)
 shutil.copy(os.path.join(tmp, "baihu.db"), os.path.join(dest, "data", "baihu.db"))
+# 首次启动的旧库可能留下 WAL/SHM：不删的话面板下次打开会把旧库的 WAL 重放回来，
+# 还原的数据库会被覆盖回首次启动的新库（实测 2026-12-06）
+for suf in ("-wal", "-shm", "-journal"):
+    p = os.path.join(dest, "data", "baihu.db" + suf)
+    if os.path.exists(p):
+        os.remove(p)
 for src, dst in (("data/scripts", "data/scripts"), ("configs", "configs")):
     s = os.path.join(tmp, src)
     if os.path.isdir(s):
@@ -169,7 +175,7 @@ PYEOF
             log_ok "已从备份还原: $RESTORED_FILE"
             return 0
         fi
-    elif (cd "$BAIHU_DIR" && ./baihu restore "data/backups/$(basename "$zip")"); then
+    elif (cd "$BAIHU_DIR" && rm -f data/baihu.db-wal data/baihu.db-shm data/baihu.db-journal && ./baihu restore "data/backups/$(basename "$zip")"); then
         RESTORED=1
         RESTORED_FILE="$(basename "$zip")"
         log_ok "已从备份还原: $RESTORED_FILE"
