@@ -28,6 +28,17 @@ bash <(curl -sL https://raw.githubusercontent.com/oyz8/AlwaysData-baihu/main/ins
 
 脚本是公用的，**备份仓库每人不同**：跑到备份那一步会停下来让你输入你自己的仓库（`owner/repo`），直接回车就跳过备份（之后重跑补上也行）。
 
+交互终端里运行会先出菜单：
+
+```
+1) 全新安装（可选版本，旧数据会备份到 www_backup_* 目录）
+2) 备份还原安装（全新装 + 从备份仓库拉最新备份还原）
+3) 升级（保留 data/configs，只换主程序）
+4) 卸载（删除面板程序与数据）
+```
+
+选「全新安装」时还会列出最近几个白虎版本让你挑（回车=最新版，也可手动输入版本号）。改站点那步若没带凭据，脚本会交互询问后台邮箱/密码（密码不回显，回车跳过走手动）。免交互时用环境变量选模式：`INSTALL_MODE=fresh|restore|upgrade|uninstall`，版本用 `BAIHU_VERSION=vX.Y.Z` 指定。
+
 想免交互一次跑完，也可以把参数带在命令里：
 
 ```bash
@@ -127,7 +138,8 @@ RESTORE_BACKUP=1 BACKUP_REPO=... bash install.sh # 已有数据时强制覆盖�
 * **面板打不开**：确认站点已 Restart，等 1~2 分钟；看 `~/www/logs/`。
 * **备份推送失败**：多半是公钥没加到备份仓库或没勾 Allow write access；手动跑一次 `bash ~/www/backup.sh` 看报错。
 * **改了面板密码后备份失败**：同步更新 `~/.config/baihu-backup.env` 的 `ADMIN_PASSWORD`。
-* **升级面板**：重跑安装命令即可（默认保留数据；全新装加 `INSTALL_MODE=fresh`）。
+* **升级面板**：重跑安装命令选「升级」即可（默认保留数据；免交互用 `INSTALL_MODE=upgrade`，全新装 `INSTALL_MODE=fresh`）。
+* **卸载面板**：重跑安装命令选「卸载」（或 `INSTALL_MODE=uninstall`），会删程序与数据并提示把站点 Type 改回 PHP；备份仓库里的备份不受影响。
 
 ## ⭐ 支持项目
 

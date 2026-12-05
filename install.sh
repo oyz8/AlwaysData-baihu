@@ -6,18 +6,24 @@ set -euo pipefail
 #
 # 用法：
 #   bash install.sh
-#   # 交互终端里会询问备份仓库（每人不同，填自己的 owner/repo，回车跳过备份）
+#   # 交互终端里会先出菜单：1 全新安装（可选版本）2 备份还原安装 3 升级 4 卸载
+#   # 之后会询问备份仓库（每人不同，填自己的 owner/repo，回车跳过备份）
+#   # 改站点那步若没带凭据，会交互询问后台邮箱/密码（密码不回显，回车跳过走手动）
 #
 # 免交互用法：
 #   AD_API_KEY=xxx BACKUP_REPO=OWNER/REPO bash install.sh
 #   # 或无 API Key 时用后台账号密码走网页表单：
 #   AD_ADMIN_EMAIL=you@example.com AD_ADMIN_PASSWORD=xxx BACKUP_REPO=OWNER/REPO bash install.sh
 #   # 都不给则打印手动改站点步骤
+#   # 注：AlwaysData 没有 ct8 的 devil 那种 SSH 命令行，站点只能走 API 或后台网页，
+#   #     所以自动改站点必然需要 API Key 或后台账号密码之一。
 #
 # 可选变量：
-#   BAIHU_VERSION   如 v1.0.45（默认取最新版）
+#   BAIHU_VERSION   如 v1.0.45（默认取最新版；全新安装交互时可选版本）
 #   BAIHU_DIR       默认 ~/www
-#   INSTALL_MODE    upgrade（默认，保留 data/configs）| fresh（备份旧目录后全新装）
+#   INSTALL_MODE    fresh（全新装，旧目录备份）| restore（全新装+从备份仓库还原）
+#                   | upgrade（默认，保留 data/configs）| uninstall（卸载）
+#                   交互终端里不设此变量会出菜单选择
 #   AD_ACCOUNT      默认 $(whoami)
 #   AD_SITE_ID      默认自动发现（需 AD_API_KEY）
 #   BACKUP_BRANCH   默认 main
@@ -30,7 +36,7 @@ set -euo pipefail
 BAIHU_USER=$(whoami)
 BAIHU_DIR="${BAIHU_DIR:-/home/${BAIHU_USER}/www}"
 AD_ACCOUNT="${AD_ACCOUNT:-$BAIHU_USER}"
-INSTALL_MODE="${INSTALL_MODE:-upgrade}"
+INSTALL_MODE="${INSTALL_MODE:-}"   # 默认值在下方模式选择里定（交互菜单需要先判断是否已指定）
 BACKUP_BRANCH="${BACKUP_BRANCH:-main}"
 KEEP_BACKUPS="${KEEP_BACKUPS:-5}"
 ADMIN_USERNAME="${ADMIN_USERNAME:-admin}"
@@ -64,6 +70,91 @@ fetch_sibling() {
         curl -fsSL "$RAW_BASE/$1" -o "$2" || { log_err "下载 $1 失败"; exit 1; }
     fi
 }
+
+# ---------- 模式选择（交互菜单） ----------
+MODE="${INSTALL_MODE:-}"
+if [ -z "$MODE" ] && [ -t 0 ]; then
+    if [ -f "$BAIHU_DIR/baihu" ] || [ -f "$BAIHU_DIR/data/baihu.db" ]; then
+        DEF_CHOICE=3
+    else
+        DEF_CHOICE=1
+    fi
+    echo "请选择操作："
+    echo "  1) 全新安装（可选版本，旧数据会备份到 www_backup_* 目录）"
+    echo "  2) 备份还原安装（全新装 + 从备份仓库拉最新备份还原）"
+    echo "  3) 升级（保留 data/configs，只换主程序）"
+    echo "  4) 卸载（删除面板程序与数据）"
+    read -r -p "输入序号 [默认 $DEF_CHOICE]: " CHOICE || true
+    case "${CHOICE:-$DEF_CHOICE}" in
+        1) MODE=fresh ;;
+        2) MODE=restore ;;
+        3) MODE=upgrade ;;
+        4) MODE=uninstall ;;
+        *) log_err "无效选择: $CHOICE"; exit 1 ;;
+    esac
+    echo ""
+fi
+MODE="${MODE:-upgrade}"
+case "$MODE" in
+    fresh)   INSTALL_MODE=fresh ;;
+    restore) INSTALL_MODE=fresh; RESTORE_BACKUP=1 ;;
+    upgrade) INSTALL_MODE=upgrade ;;
+    uninstall) ;;
+    *) log_err "INSTALL_MODE 无效: $MODE（可选 fresh|restore|upgrade|uninstall）"; exit 1 ;;
+esac
+
+# ---------- 卸载 ----------
+if [ "$MODE" = "uninstall" ]; then
+    echo "将卸载白虎面板：删除 $BAIHU_DIR 下的程序/configs/data/logs 与备份配置。"
+    echo "（备份仓库里的备份 zip 不受影响；账号 SSH 公钥不动）"
+    if [ -t 0 ]; then
+        read -r -p "确认卸载？[y/N]: " ANS || true
+        case "$ANS" in y|Y|yes|YES) ;; *) echo "已取消。"; exit 0 ;; esac
+    fi
+    pkill -x baihu 2>/dev/null || true
+    sleep 1
+    if [ -d "$BAIHU_DIR" ]; then
+        cd "$BAIHU_DIR"
+        rm -rf baihu configs data logs start.sh backup.sh ad_site_config.py baihu-linux-amd64.tar.gz
+        log_ok "已删除面板文件（www 里其余文件如 index.html 保留）"
+    fi
+    rm -f "$CONFIG_FILE"
+    rm -rf "$HOME/baihu-backup-repo"
+    log_ok "已删除备份配置 $CONFIG_FILE"
+    if [ -f "$SSH_KEY" ] && [ -t 0 ]; then
+        read -r -p "同时删除备份 Deploy Key（$SSH_KEY）？[y/N]: " ANS || true
+        case "$ANS" in y|Y|yes|YES) rm -f "$SSH_KEY" "${SSH_KEY}.pub"; log_ok "Deploy Key 已删除（记得去备份仓库 Settings → Deploy keys 删掉对应公钥）" ;; esac
+    fi
+    echo ""
+    log_warn "站点还差最后一步：到 https://admin.alwaysdata.com/site/ 把站点 Type 改回 PHP 并 Restart，面板进程才会停。"
+    echo "卸载完成。"
+    exit 0
+fi
+
+# ---------- 全新安装选版本（交互） ----------
+if [ "$MODE" = "fresh" ] && [ -z "${BAIHU_VERSION:-}" ] && [ -t 0 ]; then
+    TAGS=$(curl -sSf "https://api.github.com/repos/engigu/baihu-panel/releases?per_page=8" \
+        | python3 -c "import sys,json; [print(r['tag_name']) for r in json.load(sys.stdin)]" 2>/dev/null || true)
+    if [ -n "$TAGS" ]; then
+        echo "请选择白虎版本（回车=最新版，输入 m 手动填写版本号）："
+        i=0
+        while IFS= read -r t; do i=$((i+1)); echo "  $i) $t"; done <<< "$TAGS"
+        read -r -p "输入序号 [默认 1]: " VCHOICE || true
+        case "${VCHOICE:-1}" in
+            m|M)
+                read -r -p "输入版本号（如 v1.7.0）: " BAIHU_VERSION || true
+                [ -n "${BAIHU_VERSION:-}" ] || { log_err "未输入版本号"; exit 1; }
+                ;;
+            *[!0-9]*)
+                log_err "无效选择: $VCHOICE"; exit 1 ;;
+            *)
+                BAIHU_VERSION=$(sed -n "${VCHOICE:-1}p" <<< "$TAGS")
+                [ -n "$BAIHU_VERSION" ] || { log_err "序号超出范围: $VCHOICE"; exit 1; }
+                ;;
+        esac
+        echo ""
+    fi
+fi
 
 # ---------- 版本 ----------
 if [ -z "${BAIHU_VERSION:-}" ]; then
@@ -360,6 +451,16 @@ print(json.dumps({'type':'user_program','command':'$SITE_CMD','working_directory
     fi
 fi
 
+if [ "$SITE_DONE" != "1" ] && [ -z "${AD_ADMIN_EMAIL:-}" ] && [ -t 0 ]; then
+    echo ""
+    echo "自动改站点需要 AlwaysData 后台凭据（AlwaysData 无 SSH 命令行，只能走后台网页）。"
+    read -r -p "后台邮箱（回车跳过，走手动步骤）: " AD_ADMIN_EMAIL || true
+    if [ -n "${AD_ADMIN_EMAIL:-}" ]; then
+        read -r -s -p "后台密码（不回显）: " AD_ADMIN_PASSWORD || true
+        echo ""
+    fi
+fi
+
 if [ "$SITE_DONE" != "1" ] && [ -n "${AD_ADMIN_EMAIL:-}" ] && [ -n "${AD_ADMIN_PASSWORD:-}" ]; then
     log_info "通过后台网页表单配置站点..."
     fetch_sibling "ad_site_config.py" "$BAIHU_DIR/ad_site_config.py"
@@ -372,6 +473,7 @@ if [ "$SITE_DONE" != "1" ] && [ -n "${AD_ADMIN_EMAIL:-}" ] && [ -n "${AD_ADMIN_P
     else
         log_warn "网页表单配置失败，见下方手动步骤"
     fi
+    unset AD_ADMIN_PASSWORD
 fi
 
 # ---------- 健康检查 ----------
