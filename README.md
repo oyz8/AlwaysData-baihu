@@ -81,10 +81,9 @@ Key:   （粘贴脚本打印的公钥）
 定时规则: 0 0 4 * * *   （每天 04:00）
 ```
 
-`backup.sh` 有两种模式，用 Deploy Key 通过 git 推送到备份仓库（保留最近 5 份，可用 `KEEP_BACKUPS` 改），并更新仓库 README。配置都在 `~/.config/baihu-backup.env`（权限 600）：
+`backup.sh` 用 Deploy Key 通过 git 推送到备份仓库（保留最近 5 份，可用 `KEEP_BACKUPS` 改），并更新仓库 README。配置都在 `~/.config/baihu-backup.env`（权限 600）：
 
-* **本机快照模式（默认，免密码）**：安装时不再把面板密码写进备份配置，`ADMIN_PASSWORD` 为空时直接在本机打包数据库（sqlite 在线快照）+ 脚本 + 配置，不需要登录面板，改面板账号密码也不影响备份。
-* **面板 API 模式（可选）**：手动填了 `ADMIN_PASSWORD`（或安装时用 `ADMIN_PASSWORD=` 环境变量传入）时登录面板生成原生备份 zip（JSON 导出，面板里也能恢复）。改过面板管理员密码后记得同步改这个文件里的 `ADMIN_PASSWORD`；填了密码就走 API 模式，密码不对会报错，改对或清空（清空即回快照模式）即可。
+* **本机快照（免账号密码）**：直接在本机打包数据库（sqlite 在线快照）+ 脚本 + 配置，不登录面板，备份配置里不保存任何面板凭据，改面板账号密码也不影响备份。
 
 恢复：面板原生 zip 可在面板系统设置里恢复或用 `baihu restore` 命令；本机快照 zip（含 `baihu.db`）由 `install.sh` 还原时自动识别并解包覆盖，不用手动处理。
 
@@ -98,7 +97,7 @@ RESTORE_BACKUP=0 BACKUP_REPO=... bash install.sh # 不想还原时关掉
 RESTORE_BACKUP=1 BACKUP_REPO=... bash install.sh # 已有数据时强制覆盖还原
 ```
 
-注意：Deploy Key 每台机一把、互不通用（私钥只在那台机上，可单独吊销）。全新账号第一次装时，新生成的公钥还没进备份仓库，脚本会停下来打印公钥等你加好（Settings → Deploy keys，勾 Allow write access），按回车后当场重试还原，一次跑完；非交互运行时则降级全新安装，加好公钥重跑即可。还原后是原面板的账号密码（忘了可用 `baihu resetpwd admin` 重置）。备份默认走本机快照模式，不需要面板密码，脚本不再询问原密码；想让备份走面板 API 模式时，用 `ADMIN_PASSWORD=原密码 bash install.sh` 传入或事后填 `~/.config/baihu-backup.env`。想多台机共用一把钥匙也可以：装之前把旧机的 `~/.ssh/baihu_backup_ed25519` 拷到新机同路径，脚本会直接复用。
+注意：Deploy Key 每台机一把、互不通用（私钥只在那台机上，可单独吊销）。全新账号第一次装时，新生成的公钥还没进备份仓库，脚本会停下来打印公钥等你加好（Settings → Deploy keys，勾 Allow write access），按回车后当场重试还原，一次跑完；非交互运行时则降级全新安装，加好公钥重跑即可。还原后是原面板的账号密码（忘了可用 `baihu resetpwd admin` 重置）。备份走本机快照，不需要面板密码，脚本不再询问原密码。想多台机共用一把钥匙也可以：装之前把旧机的 `~/.ssh/baihu_backup_ed25519` 拷到新机同路径，脚本会直接复用。
 
 ## 🔑 默认登录信息
 
@@ -137,7 +136,7 @@ RESTORE_BACKUP=1 BACKUP_REPO=... bash install.sh # 已有数据时强制覆盖�
 
 * **面板打不开**：确认站点已 Restart，等 1~2 分钟；看 `~/www/logs/`。
 * **备份推送失败**：多半是公钥没加到备份仓库或没勾 Allow write access；手动跑一次 `bash ~/www/backup.sh` 看报错。
-* **改了面板密码后备份失败**：默认本机快照模式不需要面板密码，改密码不影响备份；只有手动填了 `ADMIN_PASSWORD` 走面板 API 模式时才需要同步更新（或清空它回到快照模式）。
+* **改了面板密码后备份失败**：备份走本机快照，不需要面板账号密码，改密码不影响备份；若仍失败看任务日志里的报错（多半是 Deploy Key 或仓库问题）。
 * **升级面板**：重跑安装命令选「升级」即可（默认保留数据；免交互用 `INSTALL_MODE=upgrade`，全新装 `INSTALL_MODE=fresh`）。
 * **卸载面板**：重跑安装命令选「卸载」（或 `INSTALL_MODE=uninstall`），会删程序与数据并提示把站点 Type 改回 PHP；备份仓库里的备份不受影响。
 
