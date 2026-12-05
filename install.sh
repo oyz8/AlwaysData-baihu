@@ -6,7 +6,8 @@ set -euo pipefail
 #
 # 用法：
 #   bash install.sh
-#   # 交互终端里会先出菜单：1 全新安装（可选版本）2 备份还原安装 3 升级 4 卸载
+#   # 交互终端里会先出菜单：1 全新安装（可选版本）2 备份还原安装（可选版本）
+#   #   3 从备份还原（不重装）4 升级 5 卸载；全新安装不还原旧备份
 #   # 之后会先问是否开启自动备份，开启才询问备份仓库（每人不同，填自己的 owner/repo）
 #   # 改站点那步若没带凭据，会交互询问后台邮箱/密码（密码不回显，回车跳过走手动）
 #
@@ -22,7 +23,7 @@ set -euo pipefail
 #   BAIHU_VERSION   如 v1.0.45（默认取最新版；全新安装交互时可选版本）
 #   BAIHU_DIR       默认 ~/www
 #   INSTALL_MODE    fresh（全新装，旧目录备份）| restore（全新装+从备份仓库还原）
-#                   | upgrade（默认，保留 data/configs）| uninstall（卸载）
+#                   | restore_only（不重装，只还原数据）| upgrade（默认，保留 data/configs）| uninstall（卸载）
 #                   交互终端里不设此变量会出菜单选择
 #   AD_ACCOUNT      默认 $(whoami)
 #   AD_SITE_ID      默认自动发现（需 AD_API_KEY）
@@ -132,6 +133,48 @@ find_latest_backup_zip() {
     fi
 }
 
+do_restore_zip() {
+    # $1=zip 路径；成功置 RESTORED=1/RESTORED_FILE 并返回 0，失败返回 1
+    local zip="$1"
+    mkdir -p "$BAIHU_DIR/data/backups"
+    cp "$zip" "$BAIHU_DIR/data/backups/"
+    # 两种备份格式：面板原生 zip（JSON 导出，走 baihu restore）与
+    # 本机快照 zip（含 baihu.db，直接解包覆盖 data/scripts/configs）
+    if python3 -c "import sys,zipfile; sys.exit(0 if 'baihu.db' in zipfile.ZipFile(sys.argv[1]).namelist() else 1)" "$zip"; then
+        if python3 - "$zip" "$BAIHU_DIR" <<'PYEOF'
+import os, shutil, sys, zipfile
+zpath, dest = sys.argv[1], sys.argv[2]
+tmp = os.path.join(dest, "data", ".restore-tmp")
+shutil.rmtree(tmp, ignore_errors=True)
+os.makedirs(tmp, exist_ok=True)
+with zipfile.ZipFile(zpath) as z:
+    z.extractall(tmp)
+shutil.copy(os.path.join(tmp, "baihu.db"), os.path.join(dest, "data", "baihu.db"))
+for src, dst in (("data/scripts", "data/scripts"), ("configs", "configs")):
+    s = os.path.join(tmp, src)
+    if os.path.isdir(s):
+        d = os.path.join(dest, dst)
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.copytree(s, d)
+shutil.rmtree(tmp, ignore_errors=True)
+print("[INFO] 本机快照还原完成")
+PYEOF
+        then
+            RESTORED=1
+            RESTORED_FILE="$(basename "$zip")"
+            log_ok "已从备份还原（本机快照）: $RESTORED_FILE"
+            return 0
+        fi
+    elif (cd "$BAIHU_DIR" && ./baihu restore "data/backups/$(basename "$zip")"); then
+        RESTORED=1
+        RESTORED_FILE="$(basename "$zip")"
+        log_ok "已从备份还原: $RESTORED_FILE"
+        return 0
+    fi
+    return 1
+}
+
+
 # ---------- 模式选择（交互菜单） ----------
 MODE="${INSTALL_MODE:-}"
 # 是否已有安装：没装过时升级/卸载不可用
@@ -141,27 +184,30 @@ if [ -f "$BAIHU_DIR/baihu" ] || [ -f "$BAIHU_DIR/data/baihu.db" ]; then
 fi
 if [ -z "$MODE" ] && [ -t 0 ]; then
     if [ "$INSTALLED" = "1" ]; then
-        DEF_CHOICE=3
+        DEF_CHOICE=4
     else
         DEF_CHOICE=1
     fi
     echo "请选择操作："
     echo "  1) 全新安装（可选版本，旧数据会备份到 www_backup_* 目录）"
-    echo "  2) 备份还原安装（全新装 + 从备份仓库拉最新备份还原）"
+    echo "  2) 备份还原安装（可选版本，全新装 + 从备份仓库拉最新备份还原）"
     if [ "$INSTALLED" = "1" ]; then
-        echo "  3) 升级（保留 data/configs，只换主程序）"
-        echo "  4) 卸载（删除面板程序与数据）"
+        echo "  3) 从备份还原（不重装，只把备份数据覆盖到现有安装）"
+        echo "  4) 升级（保留 data/configs，只换主程序）"
+        echo "  5) 卸载（删除面板程序与数据）"
     else
-        echo "  3) 升级（未检测到已有安装，不可用）"
-        echo "  4) 卸载（未检测到已有安装，不可用）"
+        echo "  3) 从备份还原（未检测到已有安装，不可用）"
+        echo "  4) 升级（未检测到已有安装，不可用）"
+        echo "  5) 卸载（未检测到已有安装，不可用）"
     fi
     while [ -z "$MODE" ]; do
         read -r -p "输入序号 [默认 $DEF_CHOICE]: " CHOICE || true
         case "${CHOICE:-$DEF_CHOICE}" in
             1) MODE=fresh ;;
             2) MODE=restore ;;
-            3) if [ "$INSTALLED" = "1" ]; then MODE=upgrade; else log_warn "未检测到已有安装，不能升级，请选 1 全新安装"; fi ;;
-            4) if [ "$INSTALLED" = "1" ]; then MODE=uninstall; else log_warn "未检测到已有安装，无需卸载"; fi ;;
+            3) if [ "$INSTALLED" = "1" ]; then MODE=restore_only; else log_warn "未检测到已有安装，不能单独还原，请选 2 备份还原安装"; fi ;;
+            4) if [ "$INSTALLED" = "1" ]; then MODE=upgrade; else log_warn "未检测到已有安装，不能升级，请选 1 全新安装"; fi ;;
+            5) if [ "$INSTALLED" = "1" ]; then MODE=uninstall; else log_warn "未检测到已有安装，无需卸载"; fi ;;
             *) log_warn "无效选择: $CHOICE" ;;
         esac
     done
@@ -171,12 +217,13 @@ MODE="${MODE:-upgrade}"
 case "$MODE" in
     fresh)   INSTALL_MODE=fresh ;;
     restore) INSTALL_MODE=fresh; RESTORE_BACKUP=1 ;;
+    restore_only) ;;
     upgrade) INSTALL_MODE=upgrade ;;
     uninstall) ;;
-    *) log_err "INSTALL_MODE 无效: $MODE（可选 fresh|restore|upgrade|uninstall）"; exit 1 ;;
+    *) log_err "INSTALL_MODE 无效: $MODE（可选 fresh|restore|restore_only|upgrade|uninstall）"; exit 1 ;;
 esac
-# 非交互指定升级/卸载时同样校验：没装过直接报错，不往下跑
-if [ "$INSTALLED" != "1" ] && { [ "$MODE" = "upgrade" ] || [ "$MODE" = "uninstall" ]; }; then
+# 非交互指定升级/卸载/单独还原时同样校验：没装过直接报错，不往下跑
+if [ "$INSTALLED" != "1" ] && { [ "$MODE" = "upgrade" ] || [ "$MODE" = "uninstall" ] || [ "$MODE" = "restore_only" ]; }; then
     log_err "未检测到已有安装（$BAIHU_DIR 下无 baihu 程序/数据），不能执行 $MODE；请先全新安装"
     exit 1
 fi
@@ -206,6 +253,101 @@ if [ "$MODE" = "uninstall" ]; then
     echo ""
     log_warn "站点还差最后一步：到 https://admin.alwaysdata.com/site/ 把站点 Type 改回 PHP 并 Restart，面板进程才会停。"
     echo "卸载完成。"
+    exit 0
+fi
+
+# ---------- 单独还原：不重装，只把备份数据覆盖到现有安装 ----------
+if [ "$MODE" = "restore_only" ]; then
+    RESTORED=0
+    RESTORED_FILE=""
+    if [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ] && [ -t 0 ]; then
+        echo "备份仓库（填你自己的 GitHub 仓库，例如 yourname/baihu-backup）"
+        while [ -z "${BACKUP_REPO:-}" ]; do
+            read -r -p "请输入备份仓库 owner/repo（输入 s 取消还原）: " BACKUP_REPO || true
+            case "$BACKUP_REPO" in
+                s|S|skip) echo "已取消，未改动现有安装。"; exit 0 ;;
+                "") echo "  还原必须填备份仓库（输入 s 取消还原）" ;;
+                */*) ;;
+                *) echo "  格式不对，请输入 owner/repo（输入 s 取消还原）"; BACKUP_REPO="" ;;
+            esac
+        done
+    fi
+    build_repo_ssh
+    if [ -z "$BACKUP_REPO_SSH" ]; then
+        log_err "单独还原需要备份仓库，请用 BACKUP_REPO=owner/repo 或 BACKUP_REPO_SSH=... 指定"
+        exit 1
+    fi
+    rc=0; ensure_backup_ready || rc=$?
+    if [ "$rc" = "2" ]; then
+        echo "已取消，未改动现有安装。"
+        exit 0
+    elif [ "$rc" != "0" ]; then
+        log_err "备份仓库不可达，无法还原，未改动现有安装"
+        exit 1
+    fi
+    TMP_REPO=$(mktemp -d)
+    if ! GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+        git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$TMP_REPO/repo" >/dev/null 2>&1; then
+        log_err "备份仓库拉取失败，无法还原，未改动现有安装"
+        rm -rf "$TMP_REPO"
+        exit 1
+    fi
+    LATEST_ZIP=$(find_latest_backup_zip "$TMP_REPO/repo")
+    if [ -z "$LATEST_ZIP" ]; then
+        log_err "备份仓库里还没有 backup_*.zip，无法还原，未改动现有安装"
+        rm -rf "$TMP_REPO"
+        exit 1
+    fi
+    if [ -t 0 ]; then
+        read -r -p "将用备份 $(basename "$LATEST_ZIP") 覆盖当前面板数据（程序不动），确认？[y/N]: " ANS || true
+        case "$ANS" in y|Y|yes|YES) ;; *) echo "已取消，未改动现有安装。"; rm -rf "$TMP_REPO"; exit 0 ;; esac
+    fi
+    if ! do_restore_zip "$LATEST_ZIP"; then
+        log_err "还原失败，现有数据可能已部分覆盖，请检查面板"
+        rm -rf "$TMP_REPO"
+        exit 1
+    fi
+    rm -rf "$TMP_REPO"
+    # 备份配置缺失时补一份（已有则不动）
+    if [ ! -f "$CONFIG_FILE" ]; then
+        mkdir -p "$(dirname "$CONFIG_FILE")"
+        cat > "$CONFIG_FILE" <<EOF
+# 白虎面板备份配置（install.sh 生成，勿提交到仓库）
+BACKUP_REPO_SSH="$BACKUP_REPO_SSH"
+BACKUP_BRANCH="$BACKUP_BRANCH"
+KEEP_BACKUPS="$KEEP_BACKUPS"
+EOF
+        chmod 600 "$CONFIG_FILE"
+        log_ok "备份配置已写入 $CONFIG_FILE"
+    fi
+    echo ""
+    echo "还原完成（$RESTORED_FILE）。面板需要 Restart 后才加载还原后的数据。"
+    # 重启站点：交互时可选自动（后台邮箱密码），否则打印手动步骤
+    SITE_RESTARTED=0
+    if [ -t 0 ] && [ -z "${AD_ADMIN_EMAIL:-}" ]; then
+        echo "  1) 自动重启（输入 AlwaysData 后台邮箱密码）"
+        echo "  2) 手动操作（自己去后台点 Restart）"
+        read -r -p "请选择 [默认 2]: " SITE_CHOICE || true
+        if [ "$SITE_CHOICE" = "1" ]; then
+            read -r -p "AlwaysData 后台邮箱: " AD_ADMIN_EMAIL || true
+            read -r -s -p "AlwaysData 后台密码（不回显）: " AD_ADMIN_PASSWORD || true
+            echo ""
+        fi
+    fi
+    if [ -n "${AD_ADMIN_EMAIL:-}" ] && [ -n "${AD_ADMIN_PASSWORD:-}" ]; then
+        AD_TMP=$(mktemp)
+        fetch_sibling "ad_site_config.py" "$AD_TMP"
+        if AD_ADMIN_EMAIL="$AD_ADMIN_EMAIL" AD_ADMIN_PASSWORD="$AD_ADMIN_PASSWORD" \
+            python3 "$AD_TMP" --account "$AD_ACCOUNT" --site-address "${BAIHU_USER}.alwaysdata.net" \
+                --command "./start.sh" --working-directory "www"; then
+            SITE_RESTARTED=1
+        fi
+        rm -f "$AD_TMP"
+        unset AD_ADMIN_PASSWORD
+    fi
+    if [ "$SITE_RESTARTED" != "1" ]; then
+        echo "手动重启：打开 https://admin.alwaysdata.com/site/ → 站点 → Restart"
+    fi
     exit 0
 fi
 
@@ -482,43 +624,7 @@ if [ "$BACKUP_ENABLED" = "1" ] && [ "$BACKUP_READY" = "1" ] && [ "${RESTORE_BACK
             case "$ANS" in y|Y|yes|YES) DO_RESTORE=1 ;; *) log_info "已跳过还原" ;; esac
         fi
         if [ "$DO_RESTORE" = "1" ]; then
-            mkdir -p "$BAIHU_DIR/data/backups"
-            cp "$LATEST_ZIP" "$BAIHU_DIR/data/backups/"
-            # 两种备份格式：面板原生 zip（JSON 导出，走 baihu restore）与
-            # 本机快照 zip（含 baihu.db，直接解包覆盖 data/scripts/configs）
-            if python3 -c "import sys,zipfile; sys.exit(0 if 'baihu.db' in zipfile.ZipFile(sys.argv[1]).namelist() else 1)" "$LATEST_ZIP"; then
-                if python3 - "$LATEST_ZIP" "$BAIHU_DIR" <<'PYEOF'
-import os, shutil, sys, zipfile
-zpath, dest = sys.argv[1], sys.argv[2]
-tmp = os.path.join(dest, "data", ".restore-tmp")
-shutil.rmtree(tmp, ignore_errors=True)
-os.makedirs(tmp, exist_ok=True)
-with zipfile.ZipFile(zpath) as z:
-    z.extractall(tmp)
-shutil.copy(os.path.join(tmp, "baihu.db"), os.path.join(dest, "data", "baihu.db"))
-for src, dst in (("data/scripts", "data/scripts"), ("configs", "configs")):
-    s = os.path.join(tmp, src)
-    if os.path.isdir(s):
-        d = os.path.join(dest, dst)
-        shutil.rmtree(d, ignore_errors=True)
-        shutil.copytree(s, d)
-shutil.rmtree(tmp, ignore_errors=True)
-print("[INFO] 本机快照还原完成")
-PYEOF
-                then
-                    RESTORED=1
-                    RESTORED_FILE="$(basename "$LATEST_ZIP")"
-                    log_ok "已从备份还原（本机快照）: $RESTORED_FILE"
-                else
-                    log_warn "备份还原失败，继续全新安装"
-                fi
-            elif (cd "$BAIHU_DIR" && ./baihu restore "data/backups/$(basename "$LATEST_ZIP")"); then
-                RESTORED=1
-                RESTORED_FILE="$(basename "$LATEST_ZIP")"
-                log_ok "已从备份还原: $RESTORED_FILE"
-            else
-                log_warn "备份还原失败，继续全新安装"
-            fi
+            do_restore_zip "$LATEST_ZIP" || log_warn "备份还原失败，继续全新安装"
         fi
     else
         log_warn "备份仓库拉取失败，跳过还原"
