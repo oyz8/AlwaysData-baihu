@@ -71,6 +71,67 @@ fetch_sibling() {
     fi
 }
 
+# ---------- 备份辅助函数 ----------
+build_repo_ssh() {
+    # 用 BACKUP_REPO 拼 BACKUP_REPO_SSH（已拼好则不动）
+    if [ -z "$BACKUP_REPO_SSH" ] && [ -n "${BACKUP_REPO:-}" ]; then
+        case "$BACKUP_REPO" in
+            git@github.com:*) BACKUP_REPO_SSH="$BACKUP_REPO" ;;
+            https://github.com/*) BACKUP_REPO_SSH="git@github.com:${BACKUP_REPO#https://github.com/}" ;;
+            */*) BACKUP_REPO_SSH="git@github.com:${BACKUP_REPO}.git" ;;
+            *) log_warn "BACKUP_REPO 格式无法识别: $BACKUP_REPO" ;;
+        esac
+        case "$BACKUP_REPO_SSH" in *.git) ;; *) [ -n "$BACKUP_REPO_SSH" ] && BACKUP_REPO_SSH="${BACKUP_REPO_SSH}.git" ;; esac
+    fi
+}
+
+ensure_backup_ready() {
+    # 生成 Deploy Key 并验证仓库可达；交互时停下来等加公钥（回车重试，s 取消）
+    # 返回: 0=可达 1=不可达(非交互) 2=用户取消
+    mkdir -p "$HOME/.ssh" "$(dirname "$CONFIG_FILE")"
+    chmod 700 "$HOME/.ssh"
+    if [ ! -f "$SSH_KEY" ]; then
+        ssh-keygen -t ed25519 -N "" -C "baihu-backup@${BAIHU_USER}.alwaysdata.net" -f "$SSH_KEY" >/dev/null
+        log_ok "Deploy Key 已生成: $SSH_KEY"
+    fi
+    ssh-keyscan -t ed25519,rsa github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+    sort -u "$HOME/.ssh/known_hosts" -o "$HOME/.ssh/known_hosts" 2>/dev/null || true
+    if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git ls-remote "$BACKUP_REPO_SSH" >/dev/null 2>&1; then
+        log_ok "Deploy Key 已生效，备份仓库可达"
+        return 0
+    fi
+    if [ ! -t 0 ]; then
+        log_warn "备份仓库暂时不可达（多半是公钥还没加到仓库）"
+        return 1
+    fi
+    echo ""
+    log_warn "备份仓库还连不上，多半是这台机的公钥还没加到仓库（每台机一把钥匙，互不通用）"
+    echo "  请把下面这把公钥加到备份仓库 Settings → Deploy keys（勾 Allow write access）："
+    echo "  ------------------------------------------------------------------"
+    cat "${SSH_KEY}.pub"
+    echo "  ------------------------------------------------------------------"
+    while true; do
+        read -r -p "加好后按回车重试验证（输入 s 跳过备份）: " ANS || true
+        case "$ANS" in s|S|skip) return 2 ;; esac
+        if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git ls-remote "$BACKUP_REPO_SSH" >/dev/null 2>&1; then
+            log_ok "Deploy Key 已生效，备份仓库可达"
+            return 0
+        fi
+        echo "  仍连不上，确认公钥已加到备份仓库且勾了 Allow write access"
+    done
+}
+
+find_latest_backup_zip() {
+    # $1=克隆目录；输出最新 backup_*.zip 路径（按 git 提交新旧），无则空
+    local repo="$1" name=""
+    name=$(cd "$repo" && git log --diff-filter=A --name-only --pretty=format: -1 -- 'backup_*.zip' 2>/dev/null | grep -m1 '^backup_.*\.zip$' || true)
+    if [ -n "$name" ] && [ -f "$repo/$name" ]; then
+        echo "$repo/$name"
+    else
+        ls "$repo"/backup_*.zip 2>/dev/null | sort | tail -n 1 || true
+    fi
+}
+
 # ---------- 模式选择（交互菜单） ----------
 MODE="${INSTALL_MODE:-}"
 # 是否已有安装：没装过时升级/卸载不可用
@@ -148,8 +209,68 @@ if [ "$MODE" = "uninstall" ]; then
     exit 0
 fi
 
-# ---------- 全新安装选版本（交互） ----------
-if [ "$MODE" = "fresh" ] && [ -z "${BAIHU_VERSION:-}" ] && [ -t 0 ]; then
+# ---------- 全新安装覆盖已有安装时先确认 ----------
+if [ "$MODE" = "fresh" ] && [ "$INSTALLED" = "1" ] && [ -t 0 ]; then
+    echo ""
+    log_warn "检测到已有安装：全新安装会把当前程序/data/configs 备份到 www_backup_*，再装一份新的（数据不继承）。"
+    read -r -p "确认继续全新安装？[y/N]: " ANS || true
+    case "$ANS" in y|Y|yes|YES) ;; *) echo "已取消，未改动现有安装。"; exit 0 ;; esac
+fi
+
+# ---------- 还原模式预检：先确认覆盖 + 仓库里真有备份，再动手下载 ----------
+PRECHECKED_ZIP=""
+PRECHECK_TMP=""
+if [ "$MODE" = "restore" ]; then
+    if [ "$INSTALLED" = "1" ] && [ -t 0 ]; then
+        echo ""
+        log_warn "检测到已有安装：还原会先把当前数据备份到 www_backup_*，再用备份仓库的备份覆盖。"
+        read -r -p "确认继续还原？[y/N]: " ANS || true
+        case "$ANS" in y|Y|yes|YES) ;; *) echo "已取消，未改动现有安装。"; exit 0 ;; esac
+    fi
+    if [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ] && [ -t 0 ]; then
+        echo "备份仓库（填你自己的 GitHub 仓库，例如 yourname/baihu-backup）"
+        while [ -z "${BACKUP_REPO:-}" ]; do
+            read -r -p "请输入备份仓库 owner/repo（输入 s 取消还原）: " BACKUP_REPO || true
+            case "$BACKUP_REPO" in
+                s|S|skip) echo "已取消，未改动现有安装。"; exit 0 ;;
+                "") echo "  还原模式必须填备份仓库（输入 s 取消还原）" ;;
+                */*) ;;
+                *) echo "  格式不对，请输入 owner/repo（输入 s 取消还原）"; BACKUP_REPO="" ;;
+            esac
+        done
+    fi
+    build_repo_ssh
+    if [ -z "$BACKUP_REPO_SSH" ]; then
+        log_err "备份还原安装需要备份仓库，请用 BACKUP_REPO=owner/repo 或 BACKUP_REPO_SSH=... 指定"
+        exit 1
+    fi
+    rc=0; ensure_backup_ready || rc=$?
+    if [ "$rc" = "2" ]; then
+        echo "已取消，未改动现有安装。"
+        exit 0
+    elif [ "$rc" != "0" ]; then
+        log_err "备份仓库不可达，无法还原，未改动现有安装"
+        exit 1
+    fi
+    BACKUP_READY=1
+    PRECHECK_TMP=$(mktemp -d)
+    if ! GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+        git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$PRECHECK_TMP/repo" >/dev/null 2>&1; then
+        log_err "备份仓库拉取失败，无法还原，未改动现有安装"
+        rm -rf "$PRECHECK_TMP"
+        exit 1
+    fi
+    PRECHECKED_ZIP=$(find_latest_backup_zip "$PRECHECK_TMP/repo")
+    if [ -z "$PRECHECKED_ZIP" ]; then
+        log_err "备份仓库里还没有 backup_*.zip，无法还原，未改动现有安装"
+        rm -rf "$PRECHECK_TMP"
+        exit 1
+    fi
+    log_ok "预检通过：将用 $(basename "$PRECHECKED_ZIP") 还原"
+fi
+
+# ---------- 全新/还原安装选版本（交互） ----------
+if { [ "$MODE" = "fresh" ] || [ "$MODE" = "restore" ]; } && [ -z "${BAIHU_VERSION:-}" ] && [ -t 0 ]; then
     TAGS=$(curl -sSf "https://api.github.com/repos/engigu/baihu-panel/releases?per_page=8" \
         | python3 -c "import sys,json; [print(r['tag_name']) for r in json.load(sys.stdin)]" 2>/dev/null || true)
     if [ -n "$TAGS" ]; then
@@ -278,7 +399,7 @@ fi
 
 RESTORED=0
 RESTORED_FILE=""
-BACKUP_READY=0
+BACKUP_READY="${BACKUP_READY:-0}"   # 还原模式预检可能已置 1，不要覆盖
 
 if [ "$BACKUP_ENABLED" = "1" ]; then
     log_info "配置 GitHub 备份（Deploy Key）..."
@@ -296,15 +417,7 @@ if [ "$BACKUP_ENABLED" = "1" ]; then
             esac
         done
     fi
-    if [ -z "$BACKUP_REPO_SSH" ] && [ -n "${BACKUP_REPO:-}" ]; then
-        case "$BACKUP_REPO" in
-            git@github.com:*) BACKUP_REPO_SSH="$BACKUP_REPO" ;;
-            https://github.com/*) BACKUP_REPO_SSH="git@github.com:${BACKUP_REPO#https://github.com/}" ;;
-            */*) BACKUP_REPO_SSH="git@github.com:${BACKUP_REPO}.git" ;;
-            *) log_warn "BACKUP_REPO 格式无法识别: $BACKUP_REPO" ;;
-        esac
-        case "$BACKUP_REPO_SSH" in *.git) ;; *) [ -n "$BACKUP_REPO_SSH" ] && BACKUP_REPO_SSH="${BACKUP_REPO_SSH}.git" ;; esac
-    fi
+    build_repo_ssh
     if [ -z "$BACKUP_REPO_SSH" ]; then
         BACKUP_ENABLED=0
         log_info "未填备份仓库，跳过备份"
@@ -320,43 +433,12 @@ if [ "$MODE" = "restore" ] && [ "$BACKUP_ENABLED" != "1" ]; then
     fi
 fi
 
-if [ "$BACKUP_ENABLED" = "1" ]; then
-    mkdir -p "$HOME/.ssh" "$(dirname "$CONFIG_FILE")"
-    chmod 700 "$HOME/.ssh"
-    if [ ! -f "$SSH_KEY" ]; then
-        ssh-keygen -t ed25519 -N "" -C "baihu-backup@${BAIHU_USER}.alwaysdata.net" -f "$SSH_KEY" >/dev/null
-        log_ok "Deploy Key 已生成: $SSH_KEY"
-    fi
-    ssh-keyscan -t ed25519,rsa github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
-    sort -u "$HOME/.ssh/known_hosts" -o "$HOME/.ssh/known_hosts" 2>/dev/null || true
-    # 先验仓库可达：不可达多半是公钥没加，交互时停下来等加好再继续后面的还原判断。
-    # 已选择开启备份就不允许回车跳过：回车只重试验证，输入 s 才取消备份。
-    check_repo() { GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git ls-remote "$BACKUP_REPO_SSH" >/dev/null 2>&1; }
-    if check_repo; then
-        log_ok "Deploy Key 已生效，备份仓库可达"
-        BACKUP_READY=1
-    elif [ -t 0 ]; then
-        echo ""
-        log_warn "备份仓库还连不上，多半是这台机的公钥还没加到仓库（每台机一把钥匙，互不通用）"
-        echo "  请把下面这把公钥加到备份仓库 Settings → Deploy keys（勾 Allow write access）："
-        echo "  ------------------------------------------------------------------"
-        cat "${SSH_KEY}.pub"
-        echo "  ------------------------------------------------------------------"
-        while [ "$BACKUP_ENABLED" = "1" ]; do
-            read -r -p "加好后按回车重试验证（输入 s 跳过备份）: " ANS || true
-            case "$ANS" in
-                s|S|skip) BACKUP_ENABLED=0; break ;;
-            esac
-            if check_repo; then
-                log_ok "Deploy Key 已生效，备份仓库可达"
-                BACKUP_READY=1
-                break
-            fi
-            echo "  仍连不上，确认公钥已加到备份仓库且勾了 Allow write access"
-        done
-    else
-        log_warn "备份仓库暂时不可达（多半是公钥还没加到仓库）"
-    fi
+if [ "$BACKUP_ENABLED" = "1" ] && [ "$BACKUP_READY" != "1" ]; then
+    rc=0; ensure_backup_ready || rc=$?
+    case $rc in
+        0) BACKUP_READY=1 ;;
+        2) BACKUP_ENABLED=0 ;;
+    esac
 fi
 
 fetch_sibling "backup.sh" "$BAIHU_DIR/backup.sh"
@@ -367,25 +449,34 @@ cp "$BAIHU_DIR/backup.sh" "$BAIHU_DIR/data/scripts/backup.sh"
 chmod +x "$BAIHU_DIR/data/scripts/backup.sh"
 
 # ---------- 还原：先确认仓库里真有备份，再决定是否还原 ----------
-# 全新装（刚抓到默认密码）/还原模式/RESTORE_BACKUP=1 时自动还原，不询问；
+# 还原模式/RESTORE_BACKUP=1 时自动还原；全新安装不还原（还原走菜单 2）；
 # 升级且已有数据时才询问。RESTORE_BACKUP=0 关。
 if [ "$BACKUP_ENABLED" = "1" ] && [ "$BACKUP_READY" = "1" ] && [ "${RESTORE_BACKUP:-}" != "0" ]; then
-    TMP_REPO=$(mktemp -d)
-    if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
-        git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$TMP_REPO/repo" >/dev/null 2>&1; then
-        # 按 git 提交新旧选最新备份（面板 zip 与快照 zip 时区命名可能不一致，不能只按文件名排）
-        LATEST_NAME=$(cd "$TMP_REPO/repo" && git log --diff-filter=A --name-only --pretty=format: -1 -- 'backup_*.zip' 2>/dev/null | grep -m1 '^backup_.*\.zip$' || true)
-        if [ -n "$LATEST_NAME" ] && [ -f "$TMP_REPO/repo/$LATEST_NAME" ]; then
-            LATEST_ZIP="$TMP_REPO/repo/$LATEST_NAME"
-        else
-            LATEST_ZIP=$(ls "$TMP_REPO/repo"/backup_*.zip 2>/dev/null | sort | tail -n 1 || true)
+    TMP_REPO=""
+    CLONE_OK=0
+    LATEST_ZIP=""
+    if [ -n "$PRECHECKED_ZIP" ] && [ -f "$PRECHECKED_ZIP" ]; then
+        # 还原模式预检已拉好最新备份，直接用，不再重复 clone
+        CLONE_OK=1
+        LATEST_ZIP="$PRECHECKED_ZIP"
+    else
+        TMP_REPO=$(mktemp -d)
+        if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+            git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$TMP_REPO/repo" >/dev/null 2>&1; then
+            CLONE_OK=1
+            LATEST_ZIP=$(find_latest_backup_zip "$TMP_REPO/repo")
         fi
+    fi
+    if [ "$CLONE_OK" = "1" ]; then
         DO_RESTORE=0
         if [ -z "$LATEST_ZIP" ]; then
             log_info "备份仓库里还没有 backup_*.zip，跳过还原"
-        elif [ "${RESTORE_BACKUP:-}" = "1" ] || [ "$MODE" = "restore" ] || [ -n "$DEFAULT_PASSWORD" ]; then
+        elif [ "${RESTORE_BACKUP:-}" = "1" ] || [ "$MODE" = "restore" ]; then
             DO_RESTORE=1
             log_info "从备份仓库拉取最新备份还原: $(basename "$LATEST_ZIP")"
+        elif [ "$MODE" = "fresh" ]; then
+            # 全新安装就是全新：不把旧备份还原进来（还原走菜单 2）
+            log_info "全新安装不还原旧备份（仓库里有 $(basename "$LATEST_ZIP")，如需还原请选 2 备份还原安装）"
         elif [ -t 0 ]; then
             read -r -p "备份仓库里有备份 $(basename "$LATEST_ZIP")，是否还原覆盖当前数据？[y/N]: " ANS || true
             case "$ANS" in y|Y|yes|YES) DO_RESTORE=1 ;; *) log_info "已跳过还原" ;; esac
@@ -432,7 +523,8 @@ PYEOF
     else
         log_warn "备份仓库拉取失败，跳过还原"
     fi
-    rm -rf "$TMP_REPO"
+    [ -n "$TMP_REPO" ] && rm -rf "$TMP_REPO"
+    [ -n "$PRECHECK_TMP" ] && rm -rf "$PRECHECK_TMP"
 fi
 
 # 配置文件：备份走本机快照（免面板账号密码），配置里不保存任何面板凭据。
