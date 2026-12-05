@@ -706,15 +706,16 @@ if [ "$SITE_DONE" != "1" ] && [ -z "${AD_ADMIN_EMAIL:-}" ] && [ -t 0 ]; then
         echo "  1) 自动重启（输入后台邮箱密码，脚本代操作）"
         echo "  2) 手动操作（结束时打印步骤，你自己去后台点 Restart）"
     else
-        echo "站点需要改成 User program 才能运行面板（AlwaysData 无 SSH 命令行，只能走后台网页）。请选择："
-        echo "  1) 自动修改（输入后台邮箱密码，脚本代改并 Restart）"
+        echo "需要修改站点配置。"
+        echo "请选择："
+        echo "  1) 自动修改（需要输入 AlwaysData 邮箱密码，脚本代改并 Restart）"
         echo "  2) 手动操作（结束时打印步骤，你自己去后台改）"
     fi
     read -r -p "输入序号 [默认 1]: " SITE_CHOICE || true
     if [ "${SITE_CHOICE:-1}" = "1" ]; then
-        read -r -p "后台邮箱: " AD_ADMIN_EMAIL || true
+        read -r -p "AlwaysData 邮箱: " AD_ADMIN_EMAIL || true
         if [ -n "${AD_ADMIN_EMAIL:-}" ]; then
-            read -r -s -p "后台密码（不回显）: " AD_ADMIN_PASSWORD || true
+            read -r -s -p "AlwaysData 密码（不回显）: " AD_ADMIN_PASSWORD || true
             echo ""
         fi
     fi
