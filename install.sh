@@ -205,8 +205,26 @@ fi
 if [ "$DO_RESTORE" = "1" ]; then
     log_info "从备份仓库拉取最新备份还原..."
     TMP_REPO=$(mktemp -d)
-    if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
-        git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$TMP_REPO/repo" >/dev/null 2>&1; then
+    CLONE_OK=0
+    for attempt in 1 2; do
+        if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+            git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$TMP_REPO/repo" >/dev/null 2>&1; then
+            CLONE_OK=1; break
+        fi
+        rm -rf "$TMP_REPO/repo"
+        # 每台机一把新钥匙：全新装时公钥还没进备份仓库，交互终端里停下来等用户加好再重试一次
+        if [ "$attempt" = "1" ] && [ -t 0 ]; then
+            echo ""
+            log_warn "备份仓库拉取失败，多半是这台机的公钥还没加到仓库（每台机一把钥匙，互不通用）"
+            echo "  请把下面这把公钥加到备份仓库 Settings → Deploy keys（勾 Allow write access）："
+            echo "  ------------------------------------------------------------------"
+            cat "${SSH_KEY}.pub"
+            echo "  ------------------------------------------------------------------"
+            read -r -p "加好后按回车继续还原（输入 s 跳过还原）: " ANS || true
+            case "$ANS" in s|S|skip) break ;; esac
+        fi
+    done
+    if [ "$CLONE_OK" = "1" ]; then
         LATEST_ZIP=$(ls "$TMP_REPO/repo"/backup_*.zip 2>/dev/null | sort | tail -n 1 || true)
         if [ -n "$LATEST_ZIP" ]; then
             mkdir -p "$BAIHU_DIR/data/backups"

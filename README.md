@@ -84,7 +84,7 @@ RESTORE_BACKUP=0 BACKUP_REPO=... bash install.sh # 不想还原时关掉
 RESTORE_BACKUP=1 BACKUP_REPO=... bash install.sh # 已有数据时强制覆盖还原
 ```
 
-注意：还原后是原面板的账号密码，脚本会让你输入原密码写入备份配置（供 `backup.sh` 登录用）；跳过的话记得手动填 `~/.config/baihu-backup.env` 的 `ADMIN_PASSWORD`。如果公钥还没加到备份仓库，拉取会失败并自动降级为全新安装，加好公钥重跑即可。
+注意：Deploy Key 每台机一把、互不通用（私钥只在那台机上，可单独吊销）。全新账号第一次装时，新生成的公钥还没进备份仓库，脚本会停下来打印公钥等你加好（Settings → Deploy keys，勾 Allow write access），按回车后当场重试还原，一次跑完；非交互运行时则降级全新安装，加好公钥重跑即可。还原后是原面板的账号密码，脚本会让你输入原密码写入备份配置（供 `backup.sh` 登录用）；跳过的话记得手动填 `~/.config/baihu-backup.env` 的 `ADMIN_PASSWORD`。想多台机共用一把钥匙也可以：装之前把旧机的 `~/.ssh/baihu_backup_ed25519` 拷到新机同路径，脚本会直接复用。
 
 ## 🔑 默认登录信息
 
