@@ -73,8 +73,13 @@ fetch_sibling() {
 
 # ---------- 模式选择（交互菜单） ----------
 MODE="${INSTALL_MODE:-}"
+# 是否已有安装：没装过时升级/卸载不可用
+INSTALLED=0
+if [ -f "$BAIHU_DIR/baihu" ] || [ -f "$BAIHU_DIR/data/baihu.db" ]; then
+    INSTALLED=1
+fi
 if [ -z "$MODE" ] && [ -t 0 ]; then
-    if [ -f "$BAIHU_DIR/baihu" ] || [ -f "$BAIHU_DIR/data/baihu.db" ]; then
+    if [ "$INSTALLED" = "1" ]; then
         DEF_CHOICE=3
     else
         DEF_CHOICE=1
@@ -82,16 +87,23 @@ if [ -z "$MODE" ] && [ -t 0 ]; then
     echo "请选择操作："
     echo "  1) 全新安装（可选版本，旧数据会备份到 www_backup_* 目录）"
     echo "  2) 备份还原安装（全新装 + 从备份仓库拉最新备份还原）"
-    echo "  3) 升级（保留 data/configs，只换主程序）"
-    echo "  4) 卸载（删除面板程序与数据）"
-    read -r -p "输入序号 [默认 $DEF_CHOICE]: " CHOICE || true
-    case "${CHOICE:-$DEF_CHOICE}" in
-        1) MODE=fresh ;;
-        2) MODE=restore ;;
-        3) MODE=upgrade ;;
-        4) MODE=uninstall ;;
-        *) log_err "无效选择: $CHOICE"; exit 1 ;;
-    esac
+    if [ "$INSTALLED" = "1" ]; then
+        echo "  3) 升级（保留 data/configs，只换主程序）"
+        echo "  4) 卸载（删除面板程序与数据）"
+    else
+        echo "  3) 升级（未检测到已有安装，不可用）"
+        echo "  4) 卸载（未检测到已有安装，不可用）"
+    fi
+    while [ -z "$MODE" ]; do
+        read -r -p "输入序号 [默认 $DEF_CHOICE]: " CHOICE || true
+        case "${CHOICE:-$DEF_CHOICE}" in
+            1) MODE=fresh ;;
+            2) MODE=restore ;;
+            3) if [ "$INSTALLED" = "1" ]; then MODE=upgrade; else log_warn "未检测到已有安装，不能升级，请选 1 全新安装"; fi ;;
+            4) if [ "$INSTALLED" = "1" ]; then MODE=uninstall; else log_warn "未检测到已有安装，无需卸载"; fi ;;
+            *) log_warn "无效选择: $CHOICE" ;;
+        esac
+    done
     echo ""
 fi
 MODE="${MODE:-upgrade}"
@@ -102,6 +114,11 @@ case "$MODE" in
     uninstall) ;;
     *) log_err "INSTALL_MODE 无效: $MODE（可选 fresh|restore|upgrade|uninstall）"; exit 1 ;;
 esac
+# 非交互指定升级/卸载时同样校验：没装过直接报错，不往下跑
+if [ "$INSTALLED" != "1" ] && { [ "$MODE" = "upgrade" ] || [ "$MODE" = "uninstall" ]; }; then
+    log_err "未检测到已有安装（$BAIHU_DIR 下无 baihu 程序/数据），不能执行 $MODE；请先全新安装"
+    exit 1
+fi
 
 # ---------- 卸载 ----------
 if [ "$MODE" = "uninstall" ]; then
