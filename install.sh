@@ -244,8 +244,16 @@ fi
 # ---------- 备份：先问是否开启，再配仓库/钥匙/还原 ----------
 BACKUP_REPO_SSH="${BACKUP_REPO_SSH:-}"
 BACKUP_ENABLED=1
+# 升级模式：备份早就设置好了，不询问、不改动已有配置（除非显式给了仓库环境变量要重配）
+KEEP_BACKUP_CFG=0
+if [ "$MODE" = "upgrade" ] && [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ]; then
+    KEEP_BACKUP_CFG=1
+    BACKUP_ENABLED=0
+    # 读已有配置供汇总显示（不改动文件本身）
+    [ -f "$CONFIG_FILE" ] && BACKUP_REPO_SSH=$(grep -E '^BACKUP_REPO_SSH=' "$CONFIG_FILE" | tail -1 | cut -d= -f2- | tr -d '"' || true)
+fi
 # 环境变量已给仓库、或选了备份还原安装时，默认开启，不再询问
-if [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ] && [ "$MODE" != "restore" ] && [ -t 0 ]; then
+if [ "$KEEP_BACKUP_CFG" != "1" ] && [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ] && [ "$MODE" != "restore" ] && [ -t 0 ]; then
     echo ""
     read -r -p "是否开启自动备份（推送到 GitHub 备份仓库）？[Y/n]: " ANS || true
     case "$ANS" in n|N|no|NO) BACKUP_ENABLED=0 ;; esac
@@ -392,15 +400,20 @@ PYEOF
 fi
 
 # 配置文件：备份走本机快照（免面板账号密码），配置里不保存任何面板凭据。
-mkdir -p "$(dirname "$CONFIG_FILE")"
-cat > "$CONFIG_FILE" <<EOF
+# 升级模式且已有配置时不改动（备份早就设置好了）。
+if [ "$KEEP_BACKUP_CFG" = "1" ] && [ -f "$CONFIG_FILE" ]; then
+    log_info "备份配置沿用已有 $CONFIG_FILE（升级不改动）"
+else
+    mkdir -p "$(dirname "$CONFIG_FILE")"
+    cat > "$CONFIG_FILE" <<EOF
 # 白虎面板备份配置（install.sh 生成，勿提交到仓库）
 BACKUP_REPO_SSH="$BACKUP_REPO_SSH"
 BACKUP_BRANCH="$BACKUP_BRANCH"
 KEEP_BACKUPS="$KEEP_BACKUPS"
 EOF
-chmod 600 "$CONFIG_FILE"
-log_ok "备份配置已写入 $CONFIG_FILE"
+    chmod 600 "$CONFIG_FILE"
+    log_ok "备份配置已写入 $CONFIG_FILE"
+fi
 
 # ---------- AlwaysData 站点自动配置 ----------
 SITE_DONE=0
@@ -452,9 +465,15 @@ fi
 
 if [ "$SITE_DONE" != "1" ] && [ -z "${AD_ADMIN_EMAIL:-}" ] && [ -t 0 ]; then
     echo ""
-    echo "站点需要改成 User program 才能运行面板（AlwaysData 无 SSH 命令行，只能走后台网页）。请选择："
-    echo "  1) 自动修改（输入后台邮箱密码，脚本代改并 Restart）"
-    echo "  2) 手动操作（结束时打印步骤，你自己去后台改）"
+    if [ "$MODE" = "upgrade" ]; then
+        echo "升级后需要 Restart 站点使新版本生效（AlwaysData 无 SSH 命令行，只能走后台网页）。请选择："
+        echo "  1) 自动重启（输入后台邮箱密码，脚本代操作）"
+        echo "  2) 手动操作（结束时打印步骤，你自己去后台点 Restart）"
+    else
+        echo "站点需要改成 User program 才能运行面板（AlwaysData 无 SSH 命令行，只能走后台网页）。请选择："
+        echo "  1) 自动修改（输入后台邮箱密码，脚本代改并 Restart）"
+        echo "  2) 手动操作（结束时打印步骤，你自己去后台改）"
+    fi
     read -r -p "输入序号 [默认 1]: " SITE_CHOICE || true
     if [ "${SITE_CHOICE:-1}" = "1" ]; then
         read -r -p "后台邮箱: " AD_ADMIN_EMAIL || true
@@ -553,7 +572,9 @@ if [ -f "${SSH_KEY}.pub" ]; then
     echo "  ------------------------------------------------------------------"
 fi
 if [ -n "$BACKUP_REPO_SSH" ]; then
-    if [ "$TASK_DONE" = "1" ]; then
+    if [ "$KEEP_BACKUP_CFG" = "1" ]; then
+        echo "  备份状态: 沿用已有配置（仓库与定时任务不变）"
+    elif [ "$TASK_DONE" = "1" ]; then
         echo "  备份状态: 「本机备份」任务已就绪（每天 04:00 自动跑 bash backup.sh）"
     elif [ "$BACKUP_READY" = "1" ]; then
         echo "  备份状态: 已连通，在面板建定时任务「本机备份」: bash backup.sh（规则 0 0 4 * * *）"
@@ -563,9 +584,13 @@ if [ -n "$BACKUP_REPO_SSH" ]; then
 fi
 if [ "$SITE_DONE" != "1" ]; then
     echo ""
-    log_warn "站点还差最后一步（没拿到 API Key / 后台密码时走手动）："
-    echo "  打开 https://admin.alwaysdata.com/site/ → 站点 Edit →"
-    echo "  Type: User program | Command: ./start.sh | Working directory: www → Submit → Restart"
+    if [ "$MODE" = "upgrade" ]; then
+        log_warn "还差最后一步：打开 https://admin.alwaysdata.com/site/ 对站点点 Restart，新版本才会生效。"
+    else
+        log_warn "站点还差最后一步（没拿到 API Key / 后台密码时走手动）："
+        echo "  打开 https://admin.alwaysdata.com/site/ → 站点 Edit →"
+        echo "  Type: User program | Command: ./start.sh | Working directory: www → Submit → Restart"
+    fi
     echo "  想自动完成这一步，二选一重跑（不用 API Key 也可以）："
     echo "    1) 后台邮箱密码（无需开 2FA）:"
     echo "       AD_ADMIN_EMAIL=你的后台邮箱 AD_ADMIN_PASSWORD=你的后台密码 bash install.sh"

@@ -137,7 +137,7 @@ RESTORE_BACKUP=1 BACKUP_REPO=... bash install.sh # 已有数据时强制覆盖�
 * **面板打不开**：确认站点已 Restart，等 1~2 分钟；看 `~/www/logs/`。
 * **备份推送失败**：多半是公钥没加到备份仓库或没勾 Allow write access；手动跑一次 `bash ~/www/backup.sh` 看报错。
 * **改了面板密码后备份失败**：备份走本机快照，不需要面板账号密码，改密码不影响备份；若仍失败看任务日志里的报错（多半是 Deploy Key 或仓库问题）。
-* **升级面板**：重跑安装命令选「升级」即可（默认保留数据；免交互用 `INSTALL_MODE=upgrade`，全新装 `INSTALL_MODE=fresh`）。
+* **升级面板**：重跑安装命令选「升级」即可，只换主程序、不动本地数据，备份配置沿用已有（不询问不改动）；最后选自动重启（输后台邮箱密码）或手动去后台点 Restart（免交互用 `INSTALL_MODE=upgrade`，全新装 `INSTALL_MODE=fresh`）。
 * **卸载面板**：重跑安装命令选「卸载」（或 `INSTALL_MODE=uninstall`），会删程序与数据并提示把站点 Type 改回 PHP；备份仓库里的备份不受影响。
 
 ## ⭐ 支持项目
