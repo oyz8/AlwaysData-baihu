@@ -118,10 +118,11 @@ echo "[INFO] API 地址: $API_URL"
 
 # ---------- 登录并触发备份 ----------
 echo "[INFO] 开始登陆..."
-curl -c cookies.txt -s "$API_URL/api/v1/auth/login" \
+LOGIN_RESP=$(curl -c cookies.txt -s "$API_URL/api/v1/auth/login" \
     -H 'content-type: application/json' \
-    --data-raw "{\"username\":\"$USERNAME\",\"password\":\"$ADMIN_PASSWORD\"}" >/dev/null \
-    || fail "登录请求失败"
+    --data-raw "{\"username\":\"$USERNAME\",\"password\":\"$ADMIN_PASSWORD\"}" || true)
+echo "$LOGIN_RESP" | grep -qE '"code":[[:space:]]*200' \
+    || fail "面板登录失败：用户名/密码不对（改过面板账号密码？同步更新 $CONFIG_FILE 的 ADMIN_USERNAME/ADMIN_PASSWORD，或清空 ADMIN_PASSWORD 走本机快照模式）"
 
 MARKER=$(mktemp)
 echo "[INFO] 请求生成备份..."
