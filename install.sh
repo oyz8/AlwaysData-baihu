@@ -282,10 +282,19 @@ BACKUP_READY=0
 
 if [ "$BACKUP_ENABLED" = "1" ]; then
     log_info "配置 GitHub 备份（Deploy Key）..."
-    # 备份仓库每人不同：环境变量没给时，交互终端里现场询问（回车跳过备份）
+    # 备份仓库每人不同：环境变量没给时，交互终端里现场询问。
+    # 已选择开启备份就不允许回车跳过：必须填仓库，输入 s 才取消备份。
     if [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ] && [ -t 0 ]; then
         echo "备份仓库（填你自己的 GitHub 仓库，例如 yourname/baihu-backup）"
-        read -r -p "请输入备份仓库 owner/repo（直接回车跳过备份）: " BACKUP_REPO || true
+        while [ -z "${BACKUP_REPO:-}" ]; do
+            read -r -p "请输入备份仓库 owner/repo（输入 s 取消备份）: " BACKUP_REPO || true
+            case "$BACKUP_REPO" in
+                s|S|skip) BACKUP_ENABLED=0; BACKUP_REPO=""; break ;;
+                "") echo "  已选择开启备份，仓库不能为空（输入 s 取消备份）" ;;
+                */*) ;;
+                *) echo "  格式不对，请输入 owner/repo（输入 s 取消备份）"; BACKUP_REPO="" ;;
+            esac
+        done
     fi
     if [ -z "$BACKUP_REPO_SSH" ] && [ -n "${BACKUP_REPO:-}" ]; then
         case "$BACKUP_REPO" in
@@ -301,6 +310,15 @@ if [ "$BACKUP_ENABLED" = "1" ]; then
         log_info "未填备份仓库，跳过备份"
     fi
 fi
+# 还原模式没有仓库就无从还原：非交互直接报错，交互取消备份则降级全新安装
+if [ "$MODE" = "restore" ] && [ "$BACKUP_ENABLED" != "1" ]; then
+    if [ -t 0 ]; then
+        log_warn "未配置备份仓库，还原跳过，继续全新安装"
+    else
+        log_err "备份还原安装需要备份仓库，请用 BACKUP_REPO=owner/repo 或 BACKUP_REPO_SSH=... 指定"
+        exit 1
+    fi
+fi
 
 if [ "$BACKUP_ENABLED" = "1" ]; then
     mkdir -p "$HOME/.ssh" "$(dirname "$CONFIG_FILE")"
@@ -311,7 +329,8 @@ if [ "$BACKUP_ENABLED" = "1" ]; then
     fi
     ssh-keyscan -t ed25519,rsa github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
     sort -u "$HOME/.ssh/known_hosts" -o "$HOME/.ssh/known_hosts" 2>/dev/null || true
-    # 先验仓库可达：不可达多半是公钥没加，交互时停下来等加好再继续后面的还原判断
+    # 先验仓库可达：不可达多半是公钥没加，交互时停下来等加好再继续后面的还原判断。
+    # 已选择开启备份就不允许回车跳过：回车只重试验证，输入 s 才取消备份。
     check_repo() { GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git ls-remote "$BACKUP_REPO_SSH" >/dev/null 2>&1; }
     if check_repo; then
         log_ok "Deploy Key 已生效，备份仓库可达"
@@ -323,18 +342,18 @@ if [ "$BACKUP_ENABLED" = "1" ]; then
         echo "  ------------------------------------------------------------------"
         cat "${SSH_KEY}.pub"
         echo "  ------------------------------------------------------------------"
-        read -r -p "加好后按回车继续（输入 s 跳过备份）: " ANS || true
-        case "$ANS" in
-            s|S|skip) BACKUP_ENABLED=0 ;;
-            *)
-                if check_repo; then
-                    log_ok "Deploy Key 已生效，备份仓库可达"
-                    BACKUP_READY=1
-                else
-                    log_warn "备份仓库仍不可达，跳过还原；加好公钥后重跑即可"
-                fi
-                ;;
-        esac
+        while [ "$BACKUP_ENABLED" = "1" ]; do
+            read -r -p "加好后按回车重试验证（输入 s 跳过备份）: " ANS || true
+            case "$ANS" in
+                s|S|skip) BACKUP_ENABLED=0; break ;;
+            esac
+            if check_repo; then
+                log_ok "Deploy Key 已生效，备份仓库可达"
+                BACKUP_READY=1
+                break
+            fi
+            echo "  仍连不上，确认公钥已加到备份仓库且勾了 Allow write access"
+        done
     else
         log_warn "备份仓库暂时不可达（多半是公钥还没加到仓库）"
     fi
