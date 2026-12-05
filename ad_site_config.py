@@ -115,7 +115,7 @@ def main():
     action = urllib.parse.urljoin(BASE + "/login/", login_form["action"] or "/login/")
     final_url, html = fetch(action, urllib.parse.urlencode(fields).encode())
     if "/login" in final_url:
-        print("[ERROR] 登录失败（仍停留在登录页）", file=sys.stderr)
+        print("[ERROR] 登录失败（邮箱或密码不对？）", file=sys.stderr)
         return 1
     print("[OK] 后台登录成功")
 
@@ -191,15 +191,15 @@ def main():
     if not ok:
         print("[ERROR] 复核未确认 Type=User program", file=sys.stderr)
         return 1
-    print("[OK] 站点已改为 User program")
+    print("[OK] 站点类型已改好")
     # 尝试自动 Restart（后台站点列表的 Restart 按钮对应 POST /site/<id>/restart/）
     csrf = fields.get("csrfmiddlewaretoken", "")
     try:
         opener.addheaders = [("User-Agent", "Mozilla/5.0 (baihu-install)"), ("Referer", BASE + "/site/")]
         fetch(f"{BASE}/site/{site_id}/restart/", urllib.parse.urlencode({"csrfmiddlewaretoken": csrf}).encode())
-        print("[OK] 已请求 Restart")
+        print("[OK] 已请求重启（Restart）")
     except Exception as e:
-        print(f"[WARN] Restart 请求失败（{e}），请在后台手动点 Restart", file=sys.stderr)
+        print(f"[WARN] 重启请求失败（{e}），请在后台手动点 Restart（重启）", file=sys.stderr)
     return 0
 
 

@@ -50,7 +50,7 @@ fail() {
 [ -f "$SSH_KEY" ] || fail "Deploy Key 私钥不存在: $SSH_KEY（先跑 install.sh 生成，并把公钥加到备份仓库）"
 
 # ---------- 本机快照打包 ----------
-echo "[INFO] 本机快照备份（免面板账号密码）..."
+echo "[INFO] 开始备份（直接打包数据文件，不需要面板账号密码）..."
 [ -f "$WORK_DIR/data/baihu.db" ] || fail "未找到数据库: $WORK_DIR/data/baihu.db"
 SNAP_DIR=$(mktemp -d)
 BACKUP_FILE="backup_$(date +%Y%m%d_%H%M%S).zip"
@@ -72,13 +72,13 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
                 for f in files:
                     p = os.path.join(root, f)
                     z.write(p, os.path.join(arc, os.path.relpath(p, base)))
-print("[INFO] 快照完成:", out)
+print("[INFO] 打包完成:", out)
 PYEOF
 BACKUP_SIZE=$(du -sh "$BACKUP_PATH" | cut -f1)
 echo "[INFO] 备份文件: $BACKUP_FILE ($BACKUP_SIZE)"
 
 # ---------- 通过 Deploy Key 推送到 GitHub ----------
-echo "[INFO] 准备备份仓库..."
+echo "[INFO] 连接备份仓库..."
 if [ ! -d "$REPO_DIR/.git" ]; then
     git clone --branch "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$REPO_DIR" \
         || fail "克隆备份仓库失败（Deploy Key 是否已添加到仓库并勾选 Allow write access？）"

@@ -95,32 +95,34 @@ ensure_backup_ready() {
     chmod 700 "$HOME/.ssh"
     if [ ! -f "$SSH_KEY" ]; then
         ssh-keygen -t ed25519 -N "" -C "baihu-backup@${BAIHU_USER}.alwaysdata.net" -f "$SSH_KEY" >/dev/null
-        log_ok "Deploy Key 已生成: $SSH_KEY"
+        log_ok "备份钥匙已生成: $SSH_KEY"
     fi
     ssh-keyscan -t ed25519,rsa github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
     sort -u "$HOME/.ssh/known_hosts" -o "$HOME/.ssh/known_hosts" 2>/dev/null || true
     if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git ls-remote "$BACKUP_REPO_SSH" >/dev/null 2>&1; then
-        log_ok "Deploy Key 已生效，备份仓库可达"
+        log_ok "备份钥匙已生效，能连上备份仓库了"
         return 0
     fi
     if [ ! -t 0 ]; then
-        log_warn "备份仓库暂时不可达（多半是公钥还没加到仓库）"
+        log_warn "暂时连不上备份仓库（多半是钥匙还没加到仓库）"
         return 1
     fi
     echo ""
-    log_warn "备份仓库还连不上，多半是这台机的公钥还没加到仓库（每台机一把钥匙，互不通用）"
-    echo "  请把下面这把公钥加到备份仓库 Settings → Deploy keys（勾 Allow write access）："
+    log_warn "还连不上备份仓库，多半是这台机的钥匙还没加到仓库（每个账号都要加一次自己这把，旧的不通用）"
+    echo "  请按下面步骤把这把钥匙加到备份仓库："
+        echo "    打开备份仓库页面 → Settings → Deploy keys → Add deploy key"
+        echo "    把下面整行粘贴进去，勾上 Allow write access（允许写入），点 Add key："
     echo "  ------------------------------------------------------------------"
     cat "${SSH_KEY}.pub"
     echo "  ------------------------------------------------------------------"
     while true; do
-        read -r -p "加好后按回车重试验证（输入 s 跳过备份）: " ANS || true
+        read -r -p "加好后按回车再试一次（输入 s 跳过备份）: " ANS || true
         case "$ANS" in s|S|skip) return 2 ;; esac
         if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" git ls-remote "$BACKUP_REPO_SSH" >/dev/null 2>&1; then
-            log_ok "Deploy Key 已生效，备份仓库可达"
+            log_ok "备份钥匙已生效，能连上备份仓库了"
             return 0
         fi
-        echo "  仍连不上，确认公钥已加到备份仓库且勾了 Allow write access"
+        echo "  还是连不上，检查一下：钥匙是不是加到了正确的仓库、Allow write access 勾了没有"
     done
 }
 
@@ -164,7 +166,7 @@ PYEOF
         then
             RESTORED=1
             RESTORED_FILE="$(basename "$zip")"
-            log_ok "已从备份还原（本机快照）: $RESTORED_FILE"
+            log_ok "已从备份还原: $RESTORED_FILE"
             return 0
         fi
     elif (cd "$BAIHU_DIR" && ./baihu restore "data/backups/$(basename "$zip")"); then
@@ -190,26 +192,26 @@ if [ -z "$MODE" ] && [ -t 0 ]; then
     else
         DEF_CHOICE=1
     fi
-    echo "请选择操作："
-    echo "  1) 全新安装（可选版本，旧数据会备份到 www_backup_* 目录）"
-    echo "  2) 备份还原安装（可选版本，全新装 + 从备份仓库拉最新备份还原）"
+    echo "请选择要做什么（输入数字后回车）："
+    echo "  1) 全新安装（第一次装，或想重装一个干净的；旧数据会先存到 www_backup_日期时间 文件夹，不会直接删）"
+    echo "  2) 备份还原安装（重装面板，并把之前备份的数据恢复回来）"
     if [ "$INSTALLED" = "1" ]; then
-        echo "  3) 从备份还原（不重装，只把备份数据覆盖到现有安装）"
-        echo "  4) 升级（保留 data/configs，只换主程序）"
-        echo "  5) 卸载（删除面板程序与数据）"
+        echo "  3) 从备份还原（面板不动，只把备份里的数据恢复回来）"
+        echo "  4) 升级（只更新面板程序，你的数据和设置都保留）"
+        echo "  5) 卸载（删掉面板程序和数据，备份仓库里的备份不受影响）"
     else
-        echo "  3) 从备份还原（未检测到已有安装，不可用）"
-        echo "  4) 升级（未检测到已有安装，不可用）"
-        echo "  5) 卸载（未检测到已有安装，不可用）"
+        echo "  3) 从备份还原（还没装过面板，不可用）"
+        echo "  4) 升级（还没装过面板，不可用）"
+        echo "  5) 卸载（还没装过面板，不可用）"
     fi
     while [ -z "$MODE" ]; do
         read -r -p "输入序号 [默认 $DEF_CHOICE]: " CHOICE || true
         case "${CHOICE:-$DEF_CHOICE}" in
             1) MODE=fresh ;;
             2) MODE=restore ;;
-            3) if [ "$INSTALLED" = "1" ]; then MODE=restore_only; else log_warn "未检测到已有安装，不能单独还原，请选 2 备份还原安装"; fi ;;
-            4) if [ "$INSTALLED" = "1" ]; then MODE=upgrade; else log_warn "未检测到已有安装，不能升级，请选 1 全新安装"; fi ;;
-            5) if [ "$INSTALLED" = "1" ]; then MODE=uninstall; else log_warn "未检测到已有安装，无需卸载"; fi ;;
+            3) if [ "$INSTALLED" = "1" ]; then MODE=restore_only; else log_warn "还没装过面板，不能单独还原，请选 2 备份还原安装"; fi ;;
+            4) if [ "$INSTALLED" = "1" ]; then MODE=upgrade; else log_warn "还没装过面板，不能升级，请选 1 全新安装"; fi ;;
+            5) if [ "$INSTALLED" = "1" ]; then MODE=uninstall; else log_warn "还没装过面板，无需卸载"; fi ;;
             *) log_warn "无效选择: $CHOICE" ;;
         esac
     done
@@ -226,14 +228,14 @@ case "$MODE" in
 esac
 # 非交互指定升级/卸载/单独还原时同样校验：没装过直接报错，不往下跑
 if [ "$INSTALLED" != "1" ] && { [ "$MODE" = "upgrade" ] || [ "$MODE" = "uninstall" ] || [ "$MODE" = "restore_only" ]; }; then
-    log_err "未检测到已有安装（$BAIHU_DIR 下无 baihu 程序/数据），不能执行 $MODE；请先全新安装"
+    log_err "还没装过面板，不能执行 $MODE；请先选 1 全新安装"
     exit 1
 fi
 
 # ---------- 卸载 ----------
 if [ "$MODE" = "uninstall" ]; then
-    echo "将卸载白虎面板：删除 $BAIHU_DIR 下的程序/configs/data/logs 与备份配置。"
-    echo "（备份仓库里的备份 zip 不受影响；账号 SSH 公钥不动）"
+    echo "将卸载白虎面板：删除 $BAIHU_DIR 下的面板程序、数据、设置和备份配置。"
+    echo "（备份仓库里的备份文件不受影响；你的 SSH 登录钥匙不会动）"
     if [ -t 0 ]; then
         read -r -p "确认卸载？[y/N]: " ANS || true
         case "$ANS" in y|Y|yes|YES) ;; *) echo "已取消。"; exit 0 ;; esac
@@ -249,11 +251,11 @@ if [ "$MODE" = "uninstall" ]; then
     rm -rf "$HOME/baihu-backup-repo"
     log_ok "已删除备份配置 $CONFIG_FILE"
     if [ -f "$SSH_KEY" ] && [ -t 0 ]; then
-        read -r -p "同时删除备份 Deploy Key（$SSH_KEY）？[y/N]: " ANS || true
-        case "$ANS" in y|Y|yes|YES) rm -f "$SSH_KEY" "${SSH_KEY}.pub"; log_ok "Deploy Key 已删除（记得去备份仓库 Settings → Deploy keys 删掉对应公钥）" ;; esac
+        read -r -p "同时删除备份用的钥匙（$SSH_KEY）？[y/N]: " ANS || true
+        case "$ANS" in y|Y|yes|YES) rm -f "$SSH_KEY" "${SSH_KEY}.pub"; log_ok "备份钥匙已删除（记得去备份仓库的 Settings → Deploy keys 里删掉对应的那把钥匙）" ;; esac
     fi
     echo ""
-    log_warn "站点还差最后一步：到 https://admin.alwaysdata.com/site/ 把站点 Type 改回 PHP 并 Restart，面板进程才会停。"
+    log_warn "还差最后一步：打开 https://admin.alwaysdata.com/site/ ，把站点类型改回 PHP 并点 Restart（重启），面板才会真正停下来。"
     echo "卸载完成。"
     exit 0
 fi
@@ -263,20 +265,20 @@ if [ "$MODE" = "restore_only" ]; then
     RESTORED=0
     RESTORED_FILE=""
     if [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ] && [ -t 0 ]; then
-        echo "备份仓库（填你自己的 GitHub 仓库，例如 yourname/baihu-backup）"
+        echo "备份仓库就是一个你自己的 GitHub 仓库，备份文件会存到那里。还没有的话，先去 github.com 新建一个（建议选 Private 私有）。"
         while [ -z "${BACKUP_REPO:-}" ]; do
-            read -r -p "请输入备份仓库 owner/repo（输入 s 取消还原）: " BACKUP_REPO || true
+            read -r -p "请输入备份仓库（格式：GitHub用户名/仓库名，例如 zhangsan/baihu-backup；输入 s 取消还原）: " BACKUP_REPO || true
             case "$BACKUP_REPO" in
                 s|S|skip) echo "已取消，未改动现有安装。"; exit 0 ;;
                 "") echo "  还原必须填备份仓库（输入 s 取消还原）" ;;
                 */*) ;;
-                *) echo "  格式不对，请输入 owner/repo（输入 s 取消还原）"; BACKUP_REPO="" ;;
+                *) echo "  格式不对，要写成 GitHub用户名/仓库名 这样（输入 s 取消还原）"; BACKUP_REPO="" ;;
             esac
         done
     fi
     build_repo_ssh
     if [ -z "$BACKUP_REPO_SSH" ]; then
-        log_err "单独还原需要备份仓库，请用 BACKUP_REPO=owner/repo 或 BACKUP_REPO_SSH=... 指定"
+        log_err "单独还原需要备份仓库，请用 BACKUP_REPO=GitHub用户名/仓库名 指定"
         exit 1
     fi
     rc=0; ensure_backup_ready || rc=$?
@@ -284,24 +286,24 @@ if [ "$MODE" = "restore_only" ]; then
         echo "已取消，未改动现有安装。"
         exit 0
     elif [ "$rc" != "0" ]; then
-        log_err "备份仓库不可达，无法还原，未改动现有安装"
+        log_err "连不上备份仓库，没法还原，未改动现有安装"
         exit 1
     fi
     TMP_REPO=$(mktemp -d)
     if ! GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
         git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$TMP_REPO/repo" >/dev/null 2>&1; then
-        log_err "备份仓库拉取失败，无法还原，未改动现有安装"
+        log_err "从备份仓库下载备份失败，没法还原，未改动现有安装"
         rm -rf "$TMP_REPO"
         exit 1
     fi
     LATEST_ZIP=$(find_latest_backup_zip "$TMP_REPO/repo")
     if [ -z "$LATEST_ZIP" ]; then
-        log_err "备份仓库里还没有 backup_*.zip，无法还原，未改动现有安装"
+        log_err "备份仓库里还没有备份文件，没法还原，未改动现有安装"
         rm -rf "$TMP_REPO"
         exit 1
     fi
     if [ -t 0 ]; then
-        read -r -p "将用备份 $(basename "$LATEST_ZIP") 覆盖当前面板数据（程序不动），确认？[y/N]: " ANS || true
+        read -r -p "将用备份 $(basename "$LATEST_ZIP") 覆盖现在的面板数据（程序不动），确认？[y/N]: " ANS || true
         case "$ANS" in y|Y|yes|YES) ;; *) echo "已取消，未改动现有安装。"; rm -rf "$TMP_REPO"; exit 0 ;; esac
     fi
     if ! do_restore_zip "$LATEST_ZIP"; then
@@ -320,15 +322,15 @@ BACKUP_BRANCH="$BACKUP_BRANCH"
 KEEP_BACKUPS="$KEEP_BACKUPS"
 EOF
         chmod 600 "$CONFIG_FILE"
-        log_ok "备份配置已写入 $CONFIG_FILE"
+        log_ok "备份配置已保存"
     fi
     echo ""
-    echo "还原完成（$RESTORED_FILE）。面板需要 Restart 后才加载还原后的数据。"
+    echo "还原完成（$RESTORED_FILE）。还需要重启一次站点，面板才会用上还原后的数据。"
     # 重启站点：交互时可选自动（后台邮箱密码），否则打印手动步骤
     SITE_RESTARTED=0
     if [ -t 0 ] && [ -z "${AD_ADMIN_EMAIL:-}" ]; then
-        echo "  1) 自动重启（输入 AlwaysData 后台邮箱密码）"
-        echo "  2) 手动操作（自己去后台点 Restart）"
+        echo "  1) 自动重启（需要输入 AlwaysData 邮箱密码，脚本代操作）"
+        echo "  2) 手动操作（自己去后台点 Restart 重启按钮）"
         read -r -p "请选择 [默认 2]: " SITE_CHOICE || true
         if [ "$SITE_CHOICE" = "1" ]; then
             read -r -p "AlwaysData 后台邮箱: " AD_ADMIN_EMAIL || true
@@ -348,7 +350,7 @@ EOF
         unset AD_ADMIN_PASSWORD
     fi
     if [ "$SITE_RESTARTED" != "1" ]; then
-        echo "手动重启：打开 https://admin.alwaysdata.com/site/ → 站点 → Restart"
+        echo "手动重启：打开 https://admin.alwaysdata.com/site/ → 找到站点 → 点 Restart（重启）"
     fi
     exit 0
 fi
@@ -356,7 +358,7 @@ fi
 # ---------- 全新安装覆盖已有安装时先确认 ----------
 if [ "$MODE" = "fresh" ] && [ "$INSTALLED" = "1" ] && [ -t 0 ]; then
     echo ""
-    log_warn "检测到已有安装：全新安装会把当前程序/data/configs 备份到 www_backup_*，再装一份新的（数据不继承）。"
+    log_warn "检测到已经装过面板：全新安装会把现在的程序和数据先存到 www_backup_日期时间 文件夹，再装一份全新的（旧数据不会带过来）。"
     read -r -p "确认继续全新安装？[y/N]: " ANS || true
     case "$ANS" in y|Y|yes|YES) ;; *) echo "已取消，未改动现有安装。"; exit 0 ;; esac
 fi
@@ -367,25 +369,25 @@ PRECHECK_TMP=""
 if [ "$MODE" = "restore" ]; then
     if [ "$INSTALLED" = "1" ] && [ -t 0 ]; then
         echo ""
-        log_warn "检测到已有安装：还原会先把当前数据备份到 www_backup_*，再用备份仓库的备份覆盖。"
+        log_warn "检测到已经装过面板：还原会把现在的数据先存到 www_backup_日期时间 文件夹，再用备份里的数据覆盖。"
         read -r -p "确认继续还原？[y/N]: " ANS || true
         case "$ANS" in y|Y|yes|YES) ;; *) echo "已取消，未改动现有安装。"; exit 0 ;; esac
     fi
     if [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ] && [ -t 0 ]; then
-        echo "备份仓库（填你自己的 GitHub 仓库，例如 yourname/baihu-backup）"
+        echo "备份仓库就是一个你自己的 GitHub 仓库，备份文件会存到那里。还没有的话，先去 github.com 新建一个（建议选 Private 私有）。"
         while [ -z "${BACKUP_REPO:-}" ]; do
-            read -r -p "请输入备份仓库 owner/repo（输入 s 取消还原）: " BACKUP_REPO || true
+            read -r -p "请输入备份仓库（格式：GitHub用户名/仓库名，例如 zhangsan/baihu-backup；输入 s 取消还原）: " BACKUP_REPO || true
             case "$BACKUP_REPO" in
                 s|S|skip) echo "已取消，未改动现有安装。"; exit 0 ;;
                 "") echo "  还原模式必须填备份仓库（输入 s 取消还原）" ;;
                 */*) ;;
-                *) echo "  格式不对，请输入 owner/repo（输入 s 取消还原）"; BACKUP_REPO="" ;;
+                *) echo "  格式不对，要写成 GitHub用户名/仓库名 这样（输入 s 取消还原）"; BACKUP_REPO="" ;;
             esac
         done
     fi
     build_repo_ssh
     if [ -z "$BACKUP_REPO_SSH" ]; then
-        log_err "备份还原安装需要备份仓库，请用 BACKUP_REPO=owner/repo 或 BACKUP_REPO_SSH=... 指定"
+        log_err "备份还原安装需要备份仓库，请用 BACKUP_REPO=GitHub用户名/仓库名 指定"
         exit 1
     fi
     rc=0; ensure_backup_ready || rc=$?
@@ -393,24 +395,24 @@ if [ "$MODE" = "restore" ]; then
         echo "已取消，未改动现有安装。"
         exit 0
     elif [ "$rc" != "0" ]; then
-        log_err "备份仓库不可达，无法还原，未改动现有安装"
+        log_err "连不上备份仓库，没法还原，未改动现有安装"
         exit 1
     fi
     BACKUP_READY=1
     PRECHECK_TMP=$(mktemp -d)
     if ! GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
         git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$PRECHECK_TMP/repo" >/dev/null 2>&1; then
-        log_err "备份仓库拉取失败，无法还原，未改动现有安装"
+        log_err "从备份仓库下载备份失败，没法还原，未改动现有安装"
         rm -rf "$PRECHECK_TMP"
         exit 1
     fi
     PRECHECKED_ZIP=$(find_latest_backup_zip "$PRECHECK_TMP/repo")
     if [ -z "$PRECHECKED_ZIP" ]; then
-        log_err "备份仓库里还没有 backup_*.zip，无法还原，未改动现有安装"
+        log_err "备份仓库里还没有备份文件，没法还原，未改动现有安装"
         rm -rf "$PRECHECK_TMP"
         exit 1
     fi
-    log_ok "预检通过：将用 $(basename "$PRECHECKED_ZIP") 还原"
+    log_ok "检查通过：将用备份 $(basename "$PRECHECKED_ZIP") 还原"
 fi
 
 # ---------- 全新/还原安装选版本（交互） ----------
@@ -419,10 +421,10 @@ if { [ "$MODE" = "fresh" ] || [ "$MODE" = "restore" ]; } && [ -z "${BAIHU_VERSIO
         | python3 -c "import sys,json; [print(r['tag_name']) for r in json.load(sys.stdin)]" 2>/dev/null || true)
     if [ -n "$TAGS" ]; then
         LATEST_TAG=$(sed -n '1p' <<< "$TAGS")
-        echo "请选择白虎版本："
+        echo "请选择白虎版本（直接回车用最新版）："
         i=0
         while IFS= read -r t; do i=$((i+1)); echo "  $i) $t"; done <<< "$TAGS"
-        echo "  0) 手动填写版本号"
+        echo "  0) 手动输入版本号"
         read -r -p "输入序号 [默认 1=最新版 $LATEST_TAG]: " VCHOICE || true
         case "${VCHOICE:-1}" in
             0|m|M)
@@ -457,11 +459,11 @@ cd "$BAIHU_DIR"
 if [ -f "./baihu" ] || [ -d "./data" ]; then
     if [ "$INSTALL_MODE" = "fresh" ]; then
         BACKUP_DIR="${BAIHU_DIR}_backup_$(date +%Y%m%d_%H%M%S)"
-        log_warn "全新安装：旧目录备份到 $BACKUP_DIR"
+        log_warn "全新安装：旧数据已存到 $BACKUP_DIR"
         mkdir -p "$BACKUP_DIR"
         for p in baihu configs data logs; do [ -e "./$p" ] && mv "./$p" "$BACKUP_DIR/" || true; done
     else
-        log_info "检测到已有安装，覆盖主程序（保留 data/configs）"
+        log_info "检测到已装过，只更新程序，数据和设置保留"
     fi
 fi
 
@@ -498,7 +500,7 @@ password =
 dbname = ql_panel
 table_prefix = baihu_
 EOF
-    log_ok "配置已写入（端口由 start.sh 按 AlwaysData 的 PORT 注入）"
+    log_ok "配置已写入"
 fi
 mkdir -p logs data
 
@@ -537,7 +539,7 @@ fi
 # 环境变量已给仓库、或选了备份还原安装时，默认开启，不再询问
 if [ "$KEEP_BACKUP_CFG" != "1" ] && [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ] && [ "$MODE" != "restore" ] && [ -t 0 ]; then
     echo ""
-    read -r -p "是否开启自动备份（推送到 GitHub 备份仓库）？[Y/n]: " ANS || true
+    read -r -p "要不要开启自动备份？开启后每天自动把面板数据备份到你的 GitHub 仓库。[Y/n]: " ANS || true
     case "$ANS" in n|N|no|NO) BACKUP_ENABLED=0 ;; esac
 fi
 
@@ -546,18 +548,18 @@ RESTORED_FILE=""
 BACKUP_READY="${BACKUP_READY:-0}"   # 还原模式预检可能已置 1，不要覆盖
 
 if [ "$BACKUP_ENABLED" = "1" ]; then
-    log_info "配置 GitHub 备份（Deploy Key）..."
+    log_info "配置自动备份..."
     # 备份仓库每人不同：环境变量没给时，交互终端里现场询问。
     # 已选择开启备份就不允许回车跳过：必须填仓库，输入 s 才取消备份。
     if [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ] && [ -t 0 ]; then
-        echo "备份仓库（填你自己的 GitHub 仓库，例如 yourname/baihu-backup）"
+        echo "备份仓库就是一个你自己的 GitHub 仓库，备份文件会存到那里。还没有的话，先去 github.com 新建一个（建议选 Private 私有）。"
         while [ -z "${BACKUP_REPO:-}" ]; do
-            read -r -p "请输入备份仓库 owner/repo（输入 s 取消备份）: " BACKUP_REPO || true
+            read -r -p "请输入备份仓库（格式：GitHub用户名/仓库名，例如 zhangsan/baihu-backup；输入 s 取消备份）: " BACKUP_REPO || true
             case "$BACKUP_REPO" in
                 s|S|skip) BACKUP_ENABLED=0; BACKUP_REPO=""; break ;;
                 "") echo "  已选择开启备份，仓库不能为空（输入 s 取消备份）" ;;
                 */*) ;;
-                *) echo "  格式不对，请输入 owner/repo（输入 s 取消备份）"; BACKUP_REPO="" ;;
+                *) echo "  格式不对，要写成 GitHub用户名/仓库名 这样（输入 s 取消备份）"; BACKUP_REPO="" ;;
             esac
         done
     fi
@@ -572,7 +574,7 @@ if [ "$MODE" = "restore" ] && [ "$BACKUP_ENABLED" != "1" ]; then
     if [ -t 0 ]; then
         log_warn "未配置备份仓库，还原跳过，继续全新安装"
     else
-        log_err "备份还原安装需要备份仓库，请用 BACKUP_REPO=owner/repo 或 BACKUP_REPO_SSH=... 指定"
+        log_err "备份还原安装需要备份仓库，请用 BACKUP_REPO=GitHub用户名/仓库名 指定"
         exit 1
     fi
 fi
@@ -614,10 +616,10 @@ if [ "$BACKUP_ENABLED" = "1" ] && [ "$BACKUP_READY" = "1" ] && [ "${RESTORE_BACK
     if [ "$CLONE_OK" = "1" ]; then
         DO_RESTORE=0
         if [ -z "$LATEST_ZIP" ]; then
-            log_info "备份仓库里还没有 backup_*.zip，跳过还原"
+            log_info "备份仓库里还没有备份文件，跳过还原"
         elif [ "${RESTORE_BACKUP:-}" = "1" ] || [ "$MODE" = "restore" ]; then
             DO_RESTORE=1
-            log_info "从备份仓库拉取最新备份还原: $(basename "$LATEST_ZIP")"
+            log_info "正在用最新备份还原: $(basename "$LATEST_ZIP")"
         elif [ "$MODE" = "fresh" ]; then
             # 全新安装就是全新：不把旧备份还原进来（还原走菜单 2）
             log_info "全新安装不还原旧备份（仓库里有 $(basename "$LATEST_ZIP")，如需还原请选 2 备份还原安装）"
@@ -629,7 +631,7 @@ if [ "$BACKUP_ENABLED" = "1" ] && [ "$BACKUP_READY" = "1" ] && [ "${RESTORE_BACK
             do_restore_zip "$LATEST_ZIP" || log_warn "备份还原失败，继续全新安装"
         fi
     else
-        log_warn "备份仓库拉取失败，跳过还原"
+        log_warn "从备份仓库下载备份失败，跳过还原"
     fi
     [ -n "$TMP_REPO" ] && rm -rf "$TMP_REPO"
     [ -n "$PRECHECK_TMP" ] && rm -rf "$PRECHECK_TMP"
@@ -638,7 +640,7 @@ fi
 # 配置文件：备份走本机快照（免面板账号密码），配置里不保存任何面板凭据。
 # 升级模式且已有配置时不改动（备份早就设置好了）。
 if [ "$KEEP_BACKUP_CFG" = "1" ] && [ -f "$CONFIG_FILE" ]; then
-    log_info "备份配置沿用已有 $CONFIG_FILE（升级不改动）"
+    log_info "备份配置沿用已有的（升级不改动）"
 else
     mkdir -p "$(dirname "$CONFIG_FILE")"
     cat > "$CONFIG_FILE" <<EOF
@@ -648,7 +650,7 @@ BACKUP_BRANCH="$BACKUP_BRANCH"
 KEEP_BACKUPS="$KEEP_BACKUPS"
 EOF
     chmod 600 "$CONFIG_FILE"
-    log_ok "备份配置已写入 $CONFIG_FILE"
+    log_ok "备份配置已保存"
 fi
 
 # ---------- AlwaysData 站点自动配置 ----------
@@ -702,9 +704,9 @@ fi
 if [ "$SITE_DONE" != "1" ] && [ -z "${AD_ADMIN_EMAIL:-}" ] && [ -t 0 ]; then
     echo ""
     if [ "$MODE" = "upgrade" ]; then
-        echo "升级后需要 Restart 站点使新版本生效（AlwaysData 无 SSH 命令行，只能走后台网页）。请选择："
-        echo "  1) 自动重启（输入后台邮箱密码，脚本代操作）"
-        echo "  2) 手动操作（结束时打印步骤，你自己去后台点 Restart）"
+        echo "升级完成，还需要重启一次站点新版本才生效。请选择："
+        echo "  1) 自动重启（需要输入 AlwaysData 邮箱密码，脚本代操作）"
+        echo "  2) 手动操作（结束时打印步骤，你自己去后台点 Restart 重启按钮）"
     else
         echo "需要修改站点配置。"
         echo "请选择："
@@ -722,16 +724,16 @@ if [ "$SITE_DONE" != "1" ] && [ -z "${AD_ADMIN_EMAIL:-}" ] && [ -t 0 ]; then
 fi
 
 if [ "$SITE_DONE" != "1" ] && [ -n "${AD_ADMIN_EMAIL:-}" ] && [ -n "${AD_ADMIN_PASSWORD:-}" ]; then
-    log_info "通过后台网页表单配置站点..."
+    log_info "正在帮你改站点配置..."
     fetch_sibling "ad_site_config.py" "$BAIHU_DIR/ad_site_config.py"
     if AD_ADMIN_EMAIL="$AD_ADMIN_EMAIL" AD_ADMIN_PASSWORD="$AD_ADMIN_PASSWORD" \
         python3 "$BAIHU_DIR/ad_site_config.py" \
             --account "$AD_ACCOUNT" --site-address "${BAIHU_USER}.alwaysdata.net" \
             --command "$SITE_CMD" --working-directory "$SITE_WD"; then
-        log_ok "站点已通过网页表单配置"
+        log_ok "站点配置已改好"
         SITE_DONE=1
     else
-        log_warn "网页表单配置失败，见下方手动步骤"
+        log_warn "自动改站点没成功，见下方手动步骤"
     fi
     unset AD_ADMIN_PASSWORD
 fi
@@ -739,7 +741,7 @@ fi
 # ---------- 健康检查 ----------
 PROJECT_URL="https://${BAIHU_USER}.alwaysdata.net"
 if [ "$SITE_DONE" = "1" ]; then
-    log_info "等待站点生效并健康检查..."
+    log_info "等面板能打开..."
     HEALTH_OK=0
     for _ in $(seq 1 15); do
         CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$PROJECT_URL/" || echo 000)
@@ -747,7 +749,7 @@ if [ "$SITE_DONE" = "1" ]; then
         sleep 4
     done
     if [ "$HEALTH_OK" != "1" ]; then
-        log_warn "面板暂时还打不开：站点配置可能已改但还没 Restart，请到 https://admin.alwaysdata.com/site/ 对站点点一次 Restart"
+        log_warn "面板暂时还打不开：可能还没重启，请到 https://admin.alwaysdata.com/site/ 对站点点一次 Restart（重启）"
     fi
 fi
 
@@ -758,7 +760,7 @@ TASK_DONE=0
 TASK_PASS=""
 [ "$RESTORED" != "1" ] && TASK_PASS="$DEFAULT_PASSWORD"
 if [ "$SITE_DONE" = "1" ] && [ -n "$BACKUP_REPO_SSH" ] && [ -n "$TASK_PASS" ]; then
-    log_info "在面板里自动创建「本机备份」任务..."
+    log_info "正在面板里自动建每天备份的任务..."
     CK=$(mktemp)
     curl -s -o /dev/null -c "$CK" "$PROJECT_URL/api/v1/auth/login" \
         -H 'content-type: application/json' \
@@ -792,18 +794,18 @@ echo "  用户名:   $ADMIN_USERNAME"
 if [ "$RESTORED" = "1" ]; then
     echo "  数据:     已从备份还原（$RESTORED_FILE），用原面板密码登录"
 elif [ -n "$DEFAULT_PASSWORD" ]; then
-    echo "  密码:     $DEFAULT_PASSWORD  （首次登录后请修改；备份走本机快照，改密码不影响备份）"
+    echo "  密码:     $DEFAULT_PASSWORD  （第一次登录后请改掉；改密码不影响备份）"
 else
-    echo "  密码:     沿用已有面板账号（改过密码就用新密码登录）"
+    echo "  密码:     还是你原来的面板密码（改过就用新密码）"
 fi
-[ -n "$BACKUP_REPO_SSH" ] && echo "  备份:     本机快照模式（免面板账号密码）"
+[ -n "$BACKUP_REPO_SSH" ] && echo "  备份:     直接打包数据文件（不需要面板账号密码）"
 echo ""
 if [ -z "$BACKUP_REPO_SSH" ]; then
-    echo "  备份状态: 已跳过。以后想启用，重跑时开启自动备份并填仓库即可："
-    echo "    BACKUP_REPO=你的owner/你的repo bash install.sh"
+    echo "  备份状态: 没开启。以后想开，重新运行安装命令选开启自动备份即可："
+    echo "    BACKUP_REPO=你的GitHub用户名/你的仓库名 bash install.sh"
 fi
 if [ -f "${SSH_KEY}.pub" ]; then
-    echo "  Deploy Key 公钥（加到备份仓库 Settings → Deploy keys，勾 Allow write access）："
+    echo "  备份钥匙（打开备份仓库 → Settings → Deploy keys → Add deploy key，粘贴下面整行，勾 Allow write access）："
     echo "  ------------------------------------------------------------------"
     cat "${SSH_KEY}.pub"
     echo "  ------------------------------------------------------------------"
@@ -814,24 +816,24 @@ if [ -n "$BACKUP_REPO_SSH" ]; then
     elif [ "$TASK_DONE" = "1" ]; then
         echo "  备份状态: 「本机备份」任务已就绪（每天 04:00 自动跑 bash backup.sh）"
     elif [ "$BACKUP_READY" = "1" ]; then
-        echo "  备份状态: 已连通，在面板建定时任务「本机备份」: bash backup.sh（规则 0 0 4 * * *）"
+        echo "  备份状态: 已连通。最后在面板里建一个每天自动备份的任务：面板 → 定时任务 → 新建，命令填 bash backup.sh，规则填 0 0 4 * * *（每天凌晨 4 点）"
     else
-        echo "  备份状态: 公钥加好后，在面板建定时任务「本机备份」: bash backup.sh（规则 0 0 4 * * *）"
+        echo "  备份状态: 钥匙加好后，在面板里建一个每天自动备份的任务：面板 → 定时任务 → 新建，命令填 bash backup.sh，规则填 0 0 4 * * *（每天凌晨 4 点）"
     fi
 fi
 if [ "$SITE_DONE" != "1" ]; then
     echo ""
     if [ "$MODE" = "upgrade" ]; then
-        log_warn "还差最后一步：打开 https://admin.alwaysdata.com/site/ 对站点点 Restart，新版本才会生效。"
+        log_warn "还差最后一步：打开 https://admin.alwaysdata.com/site/ 对站点点 Restart（重启），新版本才会生效。"
     else
-        log_warn "站点还差最后一步（没拿到 API Key / 后台密码时走手动）："
-        echo "  打开 https://admin.alwaysdata.com/site/ → 站点 Edit →"
+        log_warn "还差最后一步，自己手动改一下站点："
+        echo "  打开 https://admin.alwaysdata.com/site/ → 找到站点点 Edit（编辑）→"
         echo "  Type: User program | Command: ./start.sh | Working directory: www → Submit → Restart"
     fi
-    echo "  想自动完成这一步，二选一重跑（不用 API Key 也可以）："
-    echo "    1) 后台邮箱密码（无需开 2FA）:"
-    echo "       AD_ADMIN_EMAIL=你的后台邮箱 AD_ADMIN_PASSWORD=你的后台密码 bash install.sh"
-    echo "    2) API Key（Profile → Tokens 生成，需先开 2FA）:"
+    echo "  不想手动改的话，重新运行安装命令，选「自动修改」输入 AlwaysData 邮箱密码即可。也可以带参数一次跑完："
+    echo "    1) 用 AlwaysData 邮箱密码（推荐）:"
+    echo "       AD_ADMIN_EMAIL=你的AlwaysData邮箱 AD_ADMIN_PASSWORD=你的后台密码 bash install.sh"
+    echo "    2) 用 API Key（在 AlwaysData 后台 Profile → Tokens 生成）:"
     echo "       AD_API_KEY=xxx bash install.sh"
 fi
 echo "=========================================="
