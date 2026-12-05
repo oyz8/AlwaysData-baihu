@@ -370,17 +370,12 @@ PYEOF
     rm -rf "$TMP_REPO"
 fi
 
-# 配置文件：保留已有 ADMIN_PASSWORD（用户改过密码时不覆盖）
+# 配置文件：备份默认本机快照模式（免面板密码），不再把初始密码写进配置，
+# 这样用户改面板账号密码也不会影响备份。只有显式传入 ADMIN_PASSWORD 环境变量、
+# 或旧配置里已有密码（升级时保留原有模式）时，才走面板 API 模式。
 EXISTING_PASS=""
 [ -f "$CONFIG_FILE" ] && EXISTING_PASS=$(grep -E '^ADMIN_PASSWORD=' "$CONFIG_FILE" | tail -1 | cut -d= -f2- || true)
-if [ "$RESTORED" = "1" ]; then
-    # 还原后是原面板的账号密码，刚抓到的默认密码已失效。
-    # 备份默认走本机快照模式，不需要面板密码，所以不再询问；
-    # 想让备份走面板 API 生成原生 zip 时，用 ADMIN_PASSWORD 环境变量传入即可。
-    FINAL_PASS="${ADMIN_PASSWORD:-$EXISTING_PASS}"
-else
-    FINAL_PASS="${ADMIN_PASSWORD:-${EXISTING_PASS:-$DEFAULT_PASSWORD}}"
-fi
+FINAL_PASS="${ADMIN_PASSWORD:-$EXISTING_PASS}"
 cat > "$CONFIG_FILE" <<EOF
 # 白虎面板备份配置（install.sh 生成，勿提交到仓库）
 BACKUP_REPO_SSH="$BACKUP_REPO_SSH"
@@ -492,13 +487,17 @@ if [ "$SITE_DONE" = "1" ]; then
 fi
 
 # ---------- 自动创建「本机备份」定时任务 ----------
+# 建任务需要登录一次面板：优先用配置密码，全新装时用刚抓到的初始密码（只用这一次，不落盘）。
+# 还原后初始密码已失效，只能用配置密码（没有就跳过自动建任务，手动建即可）。
 TASK_DONE=0
-if [ "$SITE_DONE" = "1" ] && [ -n "$BACKUP_REPO_SSH" ] && [ -n "$FINAL_PASS" ]; then
+TASK_PASS="$FINAL_PASS"
+[ "$RESTORED" != "1" ] && [ -z "$TASK_PASS" ] && TASK_PASS="$DEFAULT_PASSWORD"
+if [ "$SITE_DONE" = "1" ] && [ -n "$BACKUP_REPO_SSH" ] && [ -n "$TASK_PASS" ]; then
     log_info "在面板里自动创建「本机备份」任务..."
     CK=$(mktemp)
     curl -s -o /dev/null -c "$CK" "$PROJECT_URL/api/v1/auth/login" \
         -H 'content-type: application/json' \
-        --data-raw "{\"username\":\"$ADMIN_USERNAME\",\"password\":\"$FINAL_PASS\"}" || true
+        --data-raw "{\"username\":\"$ADMIN_USERNAME\",\"password\":\"$TASK_PASS\"}" || true
     EXIST=$(curl -s -b "$CK" --max-time 15 "$PROJECT_URL/api/v1/tasks?page=1&page_size=50" \
         | python3 -c "import sys,json; d=json.load(sys.stdin); print(any(t.get('name')=='本机备份' for t in d.get('data',{}).get('data',[])))" 2>/dev/null || echo False)
     if [ "$EXIST" = "True" ]; then
@@ -529,11 +528,14 @@ if [ "$RESTORED" = "1" ]; then
     echo "  数据:     已从备份还原（$RESTORED_FILE），用原面板密码登录"
     [ -z "$FINAL_PASS" ] && echo "  备份:     本机快照模式（免面板密码）；如需面板原生 zip，填 $CONFIG_FILE 的 ADMIN_PASSWORD"
 elif [ -n "$DEFAULT_PASSWORD" ]; then
-    echo "  密码:     $DEFAULT_PASSWORD  （首次登录后请修改，并同步更新 $CONFIG_FILE 里的 ADMIN_PASSWORD）"
+    echo "  密码:     $DEFAULT_PASSWORD  （首次登录后请修改；备份走本机快照模式，改密码不影响备份）"
 elif [ -n "$FINAL_PASS" ]; then
     echo "  密码:     沿用已有配置（见 $CONFIG_FILE）"
 else
     echo "  密码:     查看日志: tail ~/www/logs/baihu-init.log"
+fi
+if [ -z "$FINAL_PASS" ] && [ -n "$BACKUP_REPO_SSH" ] && [ "$RESTORED" != "1" ]; then
+    echo "  备份:     本机快照模式（免面板密码）；如需面板原生 zip，填 $CONFIG_FILE 的 ADMIN_PASSWORD"
 fi
 echo ""
 if [ -z "$BACKUP_REPO_SSH" ]; then
