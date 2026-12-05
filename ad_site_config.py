@@ -87,8 +87,13 @@ def main():
 
     def fetch(url, data=None):
         req = urllib.request.Request(url, data=data)
-        with opener.open(req, timeout=30) as r:
-            return r.geturl(), r.read().decode("utf-8", "replace")
+        try:
+            with opener.open(req, timeout=30) as r:
+                return r.geturl(), r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")
+            print(f"[DEBUG] HTTP {e.code} {url}: {body[:300]!r}", file=sys.stderr)
+            return url, body
 
     # 登录
     _, html = fetch(BASE + "/login/")
@@ -131,7 +136,7 @@ def main():
     edit_url = f"{BASE}/site/{site_id}/"
     _, html = fetch(edit_url)
     forms = parse_forms(html)
-    form = next((f for f in forms if any("command" in k.lower() for k in f["fields"])), forms[0] if forms else None)
+    form = next((f for f in forms if "type" in f["fields"] and "csrfmiddlewaretoken" in f["fields"]), None)
     if form is None:
         print("[ERROR] 未找到站点编辑表单", file=sys.stderr)
         return 1
@@ -145,12 +150,13 @@ def main():
         print("[DRY-RUN] 当前字段值:", {k: v for k, v in fields.items() if "csrf" not in k.lower() and "token" not in k.lower()})
         print("[DRY-RUN] 未提交任何修改")
         return 0
-    if not any("command" in k.lower() for k in fields):
-        print("[ERROR] 表单里没有 command 字段（可能需 JS 切换 Type 后才出现），中止提交以免改坏站点", file=sys.stderr)
-        return 1
+    # 站点当前是 PHP 等其他类型时，表单不渲染 command/working_directory，
+    # 但提交时必须带上（实测 2026-12-06：缺 command 时 Type 切换不生效）。
+    fields.setdefault("command", "")
+    fields.setdefault("working_directory", "")
     for k in list(fields):
         lk = k.lower()
-        if lk == "type" or lk.endswith("_type"):
+        if lk == "type":
             # 找文本为 User program 的选项值
             for opt in selects.get(k, []):
                 if "user program" in opt["text"].lower():
@@ -162,8 +168,11 @@ def main():
             fields[k] = args.command
         elif "working" in lk or lk in ("directory", "working_directory"):
             fields[k] = args.working_directory
+        elif lk == "httpd":
+            # 隐藏字段与 type 同步（实测 2026-12-06：httpd=user_program）
+            fields[k] = "user_program"
     action = urllib.parse.urljoin(edit_url, form["action"] or edit_url)
-    opener.addheaders = [("User-Agent", "Mozilla/5.0 (baihu-install)"), ("Referer", edit_url)]
+    opener.addheaders = [("User-Agent", "Mozilla/5.0 (baihu-install)"), ("Referer", edit_url), ("Origin", BASE)]
     final_url, html = fetch(action, urllib.parse.urlencode(fields).encode())
     if "error" in html.lower() and "user program" not in html.lower():
         print("[WARN] 提交后页面含 error 字样，请人工复核站点配置", file=sys.stderr)
@@ -174,12 +183,20 @@ def main():
     ok = False
     for f in forms:
         for k, v in f["fields"].items():
-            if (k.lower() == "type" or k.lower().endswith("_type")) and v in ("user_program", "user program"):
+            if k.lower() == "type" and v in ("user_program", "user program"):
                 ok = True
     if not ok:
         print("[ERROR] 复核未确认 Type=User program", file=sys.stderr)
         return 1
-    print("[OK] 站点已改为 User program（请在后台点 Restart，或等 API 路径重启）")
+    print("[OK] 站点已改为 User program")
+    # 尝试自动 Restart（后台站点列表的 Restart 按钮对应 POST /site/<id>/restart/）
+    csrf = fields.get("csrfmiddlewaretoken", "")
+    try:
+        opener.addheaders = [("User-Agent", "Mozilla/5.0 (baihu-install)"), ("Referer", BASE + "/site/")]
+        fetch(f"{BASE}/site/{site_id}/restart/", urllib.parse.urlencode({"csrfmiddlewaretoken": csrf}).encode())
+        print("[OK] 已请求 Restart")
+    except Exception as e:
+        print(f"[WARN] Restart 请求失败（{e}），请在后台手动点 Restart", file=sys.stderr)
     return 0
 
 
