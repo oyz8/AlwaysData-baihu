@@ -74,8 +74,9 @@ DETECTED_PORT="${DETECTED_PORT:-8100}"
 API_URL=""
 for cand in "$SS_URL" "http://127.0.0.1:${DETECTED_PORT}" "http://[::1]:${DETECTED_PORT}" "https://${BAIHU_USER}.alwaysdata.net"; do
     [ -n "$cand" ] || continue
-    CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "$cand/" 2>/dev/null)
-    if [ "$CODE" != "000" ]; then API_URL="$cand"; break; fi
+    BODY=$(curl -s --max-time 8 "$cand/" 2>/dev/null || true)
+    # 必须确认是白虎面板前端（SPA 挂载点），避免误认其他服务的响应
+    if echo "$BODY" | grep -q 'id="app"'; then API_URL="$cand"; break; fi
 done
 [ -n "$API_URL" ] || fail "无法连通白虎面板（本机与公网地址均无响应）"
 echo "[INFO] API 地址: $API_URL"
