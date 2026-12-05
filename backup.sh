@@ -11,7 +11,8 @@ set -u
 #    BACKUP_BRANCH    默认 main
 #    KEEP_BACKUPS     默认 5
 #    ADMIN_USERNAME   默认 admin
-#    ADMIN_PASSWORD   面板管理员密码（必填）
+#    ADMIN_PASSWORD   面板管理员密码（可选；填了走面板 API 生成原生备份 zip，
+#                     不填走本机快照模式：直接打包数据库+脚本+配置，不需要登录）
 #    PUSHPLUS_TOKEN   可选，填了才推送结果
 ###########################################
 
@@ -44,10 +45,44 @@ fail() {
     exit 1
 }
 
-[ -n "${ADMIN_PASSWORD:-}" ] || fail "缺少 ADMIN_PASSWORD（面板变量或 $CONFIG_FILE）"
 [ -n "${BACKUP_REPO_SSH:-}" ] || fail "缺少 BACKUP_REPO_SSH（面板变量或 $CONFIG_FILE）"
 [ -f "$SSH_KEY" ] || fail "Deploy Key 私钥不存在: $SSH_KEY（先跑 install.sh 生成，并把公钥加到备份仓库）"
 
+BACKUP_PATH=""
+if [ -z "${ADMIN_PASSWORD:-}" ]; then
+    # ---------- 本机快照模式（免密码） ----------
+    # 白虎没有 CLI 备份、内部接口也不生成备份、OpenAPI 令牌不被 /api/v1 认，
+    # 所以直接在本机打包：sqlite 在线快照 + 脚本目录 + 配置。install.sh 还原时
+    # 按 zip 内含 baihu.db 识别这种格式。面板运行时也能安全快照（sqlite backup API）。
+    echo "[INFO] 本机快照模式（未配置面板密码，不走 API 登录）..."
+    [ -f "$WORK_DIR/data/baihu.db" ] || fail "未找到数据库: $WORK_DIR/data/baihu.db"
+    SNAP_DIR=$(mktemp -d)
+    BACKUP_FILE="backup_$(date +%Y%m%d_%H%M%S).zip"
+    BACKUP_PATH="$SNAP_DIR/$BACKUP_FILE"
+    python3 - "$WORK_DIR" "$BACKUP_PATH" <<'PYEOF' || fail "快照打包失败"
+import os, sqlite3, sys, zipfile
+work, out = sys.argv[1], sys.argv[2]
+snap = os.path.join(os.path.dirname(out), "baihu.db")
+src = sqlite3.connect(f"file:{work}/data/baihu.db?mode=ro", uri=True)
+dst = sqlite3.connect(snap)
+src.backup(dst)
+dst.close(); src.close()
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr(".baihu-raw-backup", "raw snapshot: baihu.db + data/scripts + configs\n")
+    z.write(snap, "baihu.db")
+    for base, arc in ((f"{work}/data/scripts", "data/scripts"), (f"{work}/configs", "configs")):
+        if os.path.isdir(base):
+            for root, _, files in os.walk(base):
+                for f in files:
+                    p = os.path.join(root, f)
+                    z.write(p, os.path.join(arc, os.path.relpath(p, base)))
+print("[INFO] 快照完成:", out)
+PYEOF
+    BACKUP_SIZE=$(du -sh "$BACKUP_PATH" | cut -f1)
+    echo "[INFO] 备份文件: $BACKUP_FILE ($BACKUP_SIZE)"
+fi
+
+if [ -z "$BACKUP_PATH" ]; then
 # ---------- 查找 baihu 面板 API 地址 ----------
 # AlwaysData 的 SSH 会话与站点进程网络不互通，本机地址可能探不到，
 # 所以依次探：ss 监听地址 → 127.0.0.1 → [::1] → 公网域名，哪个通了用哪个。
@@ -110,6 +145,7 @@ fi
 BACKUP_FILE=$(basename "$BACKUP_PATH")
 BACKUP_SIZE=$(du -sh "$BACKUP_PATH" | cut -f1)
 echo "[INFO] 备份文件: $BACKUP_FILE ($BACKUP_SIZE)"
+fi
 
 # ---------- 通过 Deploy Key 推送到 GitHub ----------
 echo "[INFO] 准备备份仓库..."
@@ -148,5 +184,6 @@ else
 fi
 
 rm -f "$WORK_DIR/cookies.txt" "$BACKUP_PATH"
+[ -n "${SNAP_DIR:-}" ] && rm -rf "$SNAP_DIR"
 echo "[SUCCESS] 备份完成: $BACKUP_FILE 🎉"
 notify "备份完成: $BACKUP_FILE ($BACKUP_SIZE)"

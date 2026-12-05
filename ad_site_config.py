@@ -72,6 +72,7 @@ def main():
     ap.add_argument("--site-address", required=True)
     ap.add_argument("--command", required=True)
     ap.add_argument("--working-directory", required=True)
+    ap.add_argument("--dry-run", action="store_true", help="只登录并打印表单字段名与将提交的值，不真正提交")
     args = ap.parse_args()
 
     email = os.environ.get("AD_ADMIN_EMAIL", "")
@@ -136,6 +137,17 @@ def main():
         return 1
     fields = dict(form["fields"])
     selects = form.get("selects", {})
+    if args.dry_run:
+        print("[DRY-RUN] 编辑表单 action:", form["action"] or edit_url, "method:", form["method"])
+        print("[DRY-RUN] 全部字段名:", sorted(fields.keys()))
+        for name, opts in selects.items():
+            print(f"[DRY-RUN] select {name}:", [(o["value"], o["text"].strip(), o["selected"]) for o in opts])
+        print("[DRY-RUN] 当前字段值:", {k: v for k, v in fields.items() if "csrf" not in k.lower() and "token" not in k.lower()})
+        print("[DRY-RUN] 未提交任何修改")
+        return 0
+    if not any("command" in k.lower() for k in fields):
+        print("[ERROR] 表单里没有 command 字段（可能需 JS 切换 Type 后才出现），中止提交以免改坏站点", file=sys.stderr)
+        return 1
     for k in list(fields):
         lk = k.lower()
         if lk == "type" or lk.endswith("_type"):

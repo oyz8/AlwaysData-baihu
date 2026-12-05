@@ -225,11 +225,45 @@ if [ "$DO_RESTORE" = "1" ]; then
         fi
     done
     if [ "$CLONE_OK" = "1" ]; then
-        LATEST_ZIP=$(ls "$TMP_REPO/repo"/backup_*.zip 2>/dev/null | sort | tail -n 1 || true)
+        # 按 git 提交新旧选最新备份（面板 zip 与快照 zip 时区命名可能不一致，不能只按文件名排）
+        LATEST_NAME=$(cd "$TMP_REPO/repo" && git log --diff-filter=A --name-only --pretty=format: -1 -- 'backup_*.zip' 2>/dev/null | grep -m1 '^backup_.*\.zip$' || true)
+        if [ -n "$LATEST_NAME" ] && [ -f "$TMP_REPO/repo/$LATEST_NAME" ]; then
+            LATEST_ZIP="$TMP_REPO/repo/$LATEST_NAME"
+        else
+            LATEST_ZIP=$(ls "$TMP_REPO/repo"/backup_*.zip 2>/dev/null | sort | tail -n 1 || true)
+        fi
         if [ -n "$LATEST_ZIP" ]; then
             mkdir -p "$BAIHU_DIR/data/backups"
             cp "$LATEST_ZIP" "$BAIHU_DIR/data/backups/"
-            if (cd "$BAIHU_DIR" && ./baihu restore "data/backups/$(basename "$LATEST_ZIP")"); then
+            # 两种备份格式：面板原生 zip（JSON 导出，走 baihu restore）与
+            # 本机快照 zip（含 baihu.db，直接解包覆盖 data/scripts/configs）
+            if python3 -c "import sys,zipfile; sys.exit(0 if 'baihu.db' in zipfile.ZipFile(sys.argv[1]).namelist() else 1)" "$LATEST_ZIP"; then
+                if python3 - "$LATEST_ZIP" "$BAIHU_DIR" <<'PYEOF'
+import os, shutil, sys, zipfile
+zpath, dest = sys.argv[1], sys.argv[2]
+tmp = os.path.join(dest, "data", ".restore-tmp")
+shutil.rmtree(tmp, ignore_errors=True)
+os.makedirs(tmp, exist_ok=True)
+with zipfile.ZipFile(zpath) as z:
+    z.extractall(tmp)
+shutil.copy(os.path.join(tmp, "baihu.db"), os.path.join(dest, "data", "baihu.db"))
+for src, dst in (("data/scripts", "data/scripts"), ("configs", "configs")):
+    s = os.path.join(tmp, src)
+    if os.path.isdir(s):
+        d = os.path.join(dest, dst)
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.copytree(s, d)
+shutil.rmtree(tmp, ignore_errors=True)
+print("[INFO] 本机快照还原完成")
+PYEOF
+                then
+                    RESTORED=1
+                    RESTORED_FILE="$(basename "$LATEST_ZIP")"
+                    log_ok "已从备份还原（本机快照）: $RESTORED_FILE"
+                else
+                    log_warn "备份还原失败，继续全新安装"
+                fi
+            elif (cd "$BAIHU_DIR" && ./baihu restore "data/backups/$(basename "$LATEST_ZIP")"); then
                 RESTORED=1
                 RESTORED_FILE="$(basename "$LATEST_ZIP")"
                 log_ok "已从备份还原: $RESTORED_FILE"
@@ -249,12 +283,10 @@ fi
 EXISTING_PASS=""
 [ -f "$CONFIG_FILE" ] && EXISTING_PASS=$(grep -E '^ADMIN_PASSWORD=' "$CONFIG_FILE" | tail -1 | cut -d= -f2- || true)
 if [ "$RESTORED" = "1" ]; then
-    # 还原后是原面板的账号密码，刚抓到的默认密码已失效
+    # 还原后是原面板的账号密码，刚抓到的默认密码已失效。
+    # 备份默认走本机快照模式，不需要面板密码，所以不再询问；
+    # 想让备份走面板 API 生成原生 zip 时，用 ADMIN_PASSWORD 环境变量传入即可。
     FINAL_PASS="${ADMIN_PASSWORD:-$EXISTING_PASS}"
-    if [ -z "$FINAL_PASS" ] && [ -t 0 ]; then
-        read -r -s -p "请输入还原后面板的原管理员密码（供备份脚本登录用，回车跳过）: " FINAL_PASS || true
-        echo ""
-    fi
 else
     FINAL_PASS="${ADMIN_PASSWORD:-${EXISTING_PASS:-$DEFAULT_PASSWORD}}"
 fi
@@ -346,11 +378,15 @@ fi
 PROJECT_URL="https://${BAIHU_USER}.alwaysdata.net"
 if [ "$SITE_DONE" = "1" ]; then
     log_info "等待站点生效并健康检查..."
+    HEALTH_OK=0
     for _ in $(seq 1 15); do
         CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$PROJECT_URL/" || echo 000)
-        if [ "$CODE" = "200" ]; then log_ok "面板可访问: $PROJECT_URL (HTTP 200)"; break; fi
+        if [ "$CODE" = "200" ]; then log_ok "面板可访问: $PROJECT_URL (HTTP 200)"; HEALTH_OK=1; break; fi
         sleep 4
     done
+    if [ "$HEALTH_OK" != "1" ]; then
+        log_warn "面板暂时还打不开：站点配置可能已改但还没 Restart，请到 https://admin.alwaysdata.com/site/ 对站点点一次 Restart"
+    fi
 fi
 
 # ---------- 自动创建「本机备份」定时任务 ----------
@@ -389,7 +425,7 @@ echo "  面板地址: $PROJECT_URL"
 echo "  用户名:   $ADMIN_USERNAME"
 if [ "$RESTORED" = "1" ]; then
     echo "  数据:     已从备份还原（$RESTORED_FILE），用原面板密码登录"
-    [ -z "$FINAL_PASS" ] && echo "  提醒:     备份配置里还没有面板密码，填一下 $CONFIG_FILE 的 ADMIN_PASSWORD 备份才能跑"
+    [ -z "$FINAL_PASS" ] && echo "  备份:     本机快照模式（免面板密码）；如需面板原生 zip，填 $CONFIG_FILE 的 ADMIN_PASSWORD"
 elif [ -n "$DEFAULT_PASSWORD" ]; then
     echo "  密码:     $DEFAULT_PASSWORD  （首次登录后请修改，并同步更新 $CONFIG_FILE 里的 ADMIN_PASSWORD）"
 elif [ -n "$FINAL_PASS" ]; then
