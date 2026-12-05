@@ -1,0 +1,411 @@
+#!/bin/bash
+set -euo pipefail
+
+########################################
+# AlwaysData 白虎面板一键安装（SSH 一次跑完）
+#
+# 用法：
+#   bash install.sh
+#   # 交互终端里会询问备份仓库（每人不同，填自己的 owner/repo，回车跳过备份）
+#
+# 免交互用法：
+#   AD_API_KEY=xxx BACKUP_REPO=OWNER/REPO bash install.sh
+#   # 或无 API Key 时用后台账号密码走网页表单：
+#   AD_ADMIN_EMAIL=you@example.com AD_ADMIN_PASSWORD=xxx BACKUP_REPO=OWNER/REPO bash install.sh
+#   # 都不给则打印手动改站点步骤
+#
+# 可选变量：
+#   BAIHU_VERSION   如 v1.0.45（默认取最新版）
+#   BAIHU_DIR       默认 ~/www
+#   INSTALL_MODE    upgrade（默认，保留 data/configs）| fresh（备份旧目录后全新装）
+#   AD_ACCOUNT      默认 $(whoami)
+#   AD_SITE_ID      默认自动发现（需 AD_API_KEY）
+#   BACKUP_BRANCH   默认 main
+#   KEEP_BACKUPS    默认 5
+#   ADMIN_USERNAME  默认 admin
+#   RESTORE_BACKUP  1=从备份仓库拉取最新备份还原（交互终端里会询问，默认不还原）
+#   BACKUP_REPO_SSH 直接给完整 SSH 地址时优先于 BACKUP_REPO
+########################################
+
+BAIHU_USER=$(whoami)
+BAIHU_DIR="${BAIHU_DIR:-/home/${BAIHU_USER}/www}"
+AD_ACCOUNT="${AD_ACCOUNT:-$BAIHU_USER}"
+INSTALL_MODE="${INSTALL_MODE:-upgrade}"
+BACKUP_BRANCH="${BACKUP_BRANCH:-main}"
+KEEP_BACKUPS="${KEEP_BACKUPS:-5}"
+ADMIN_USERNAME="${ADMIN_USERNAME:-admin}"
+RAW_BASE="${REPO_RAW_BASE:-https://raw.githubusercontent.com/oyz8/AlwaysData-baihu/main}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "$HOME")"
+CONFIG_FILE="$HOME/.config/baihu-backup.env"
+SSH_KEY="$HOME/.ssh/baihu_backup_ed25519"
+
+GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; RED='\033[0;31m'; NC='\033[0m'
+log_info() { echo -e "${CYAN}[INFO]${NC} $*"; }
+log_ok()   { echo -e "${GREEN}[OK]${NC} $*"; }
+log_warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
+log_err()  { echo -e "${RED}[ERROR]${NC} $*"; }
+
+echo ""
+echo "=========================================="
+echo "  AlwaysData 白虎面板一键安装"
+echo "=========================================="
+echo ""
+
+# ---------- 工具检查 ----------
+for cmd in curl tar python3 ssh-keygen git; do
+    command -v "$cmd" >/dev/null 2>&1 || { log_err "缺少命令: $cmd"; exit 1; }
+done
+
+fetch_sibling() {
+    # $1=文件名 $2=目标路径：优先用脚本同目录文件，否则从仓库 raw 下载
+    if [ -f "$SCRIPT_DIR/$1" ] && [ "$SCRIPT_DIR/$1" != "$2" ]; then
+        cp "$SCRIPT_DIR/$1" "$2"
+    elif [ ! -f "$2" ] || [ "${FORCE_FETCH:-0}" = "1" ]; then
+        curl -fsSL "$RAW_BASE/$1" -o "$2" || { log_err "下载 $1 失败"; exit 1; }
+    fi
+}
+
+# ---------- 版本 ----------
+if [ -z "${BAIHU_VERSION:-}" ]; then
+    log_info "正在获取最新版本..."
+    BAIHU_VERSION=$(curl -sSf "https://api.github.com/repos/engigu/baihu-panel/releases/latest" \
+        | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'])" 2>/dev/null || true)
+    [ -n "$BAIHU_VERSION" ] || { log_err "无法获取最新版本，请用 BAIHU_VERSION=vX.Y.Z 指定"; exit 1; }
+fi
+log_ok "安装版本: $BAIHU_VERSION"
+BAIHU_URL="https://github.com/engigu/baihu-panel/releases/download/${BAIHU_VERSION}/baihu-linux-amd64.tar.gz"
+
+# ---------- 安装主程序 ----------
+mkdir -p "$BAIHU_DIR"
+cd "$BAIHU_DIR"
+
+if [ -f "./baihu" ] || [ -d "./data" ]; then
+    if [ "$INSTALL_MODE" = "fresh" ]; then
+        BACKUP_DIR="${BAIHU_DIR}_backup_$(date +%Y%m%d_%H%M%S)"
+        log_warn "全新安装：旧目录备份到 $BACKUP_DIR"
+        mkdir -p "$BACKUP_DIR"
+        for p in baihu configs data logs; do [ -e "./$p" ] && mv "./$p" "$BACKUP_DIR/" || true; done
+    else
+        log_info "检测到已有安装，覆盖主程序（保留 data/configs）"
+    fi
+fi
+
+if pgrep -f "baihu server" >/dev/null 2>&1; then
+    log_warn "停止旧进程..."
+    pkill -f "baihu server" 2>/dev/null || true
+    sleep 3
+    pkill -9 -f "baihu server" 2>/dev/null || true
+fi
+
+log_info "下载白虎面板 $BAIHU_VERSION..."
+rm -f baihu-linux-amd64.tar.gz
+curl -fSL --progress-bar -o baihu-linux-amd64.tar.gz "$BAIHU_URL" || { log_err "下载失败"; exit 1; }
+tar -xzf baihu-linux-amd64.tar.gz
+mv -f baihu-linux-amd64 baihu
+chmod +x baihu
+rm -f baihu-linux-amd64.tar.gz
+log_ok "主程序就绪"
+
+if [ ! -f "./configs/config.ini" ]; then
+    mkdir -p configs logs
+    cat > configs/config.ini <<'EOF'
+[server]
+port = 8100
+host = 0.0.0.0
+url_prefix =
+
+[database]
+type = sqlite
+host = localhost
+port = 3306
+user = root
+password =
+dbname = ql_panel
+table_prefix = baihu_
+EOF
+    log_ok "配置已写入（端口由 start.sh 按 AlwaysData 的 PORT 注入）"
+fi
+mkdir -p logs data
+
+fetch_sibling "start.sh" "$BAIHU_DIR/start.sh"
+chmod +x "$BAIHU_DIR/start.sh"
+
+# ---------- 首次启动获取默认密码 ----------
+DEFAULT_PASSWORD=""
+if [ ! -f "./data/baihu.db" ]; then
+    log_info "首次启动，获取默认密码..."
+    PORT=8100 nohup ./start.sh > logs/baihu-init.log 2>&1 &
+    INIT_PID=$!
+    for _ in $(seq 1 30); do
+        DEFAULT_PASSWORD=$(grep -oP '密\s*码:\s*\K[^,[:space:]]+' logs/baihu-init.log 2>/dev/null | tail -n 1 || true)
+        [ -z "$DEFAULT_PASSWORD" ] && DEFAULT_PASSWORD=$(grep -oP 'password:\s*\K\S+' logs/baihu-init.log 2>/dev/null | tail -n 1 || true)
+        [ -n "$DEFAULT_PASSWORD" ] && break
+        sleep 2
+    done
+    kill "$INIT_PID" 2>/dev/null || true
+    wait "$INIT_PID" 2>/dev/null || true
+    pkill -f "baihu server" 2>/dev/null || true
+    sleep 1
+fi
+
+# ---------- 备份：Deploy Key + backup.sh + 配置 ----------
+log_info "配置 GitHub 备份（Deploy Key）..."
+mkdir -p "$HOME/.ssh" "$(dirname "$CONFIG_FILE")"
+chmod 700 "$HOME/.ssh"
+if [ ! -f "$SSH_KEY" ]; then
+    ssh-keygen -t ed25519 -N "" -C "baihu-backup@${BAIHU_USER}.alwaysdata.net" -f "$SSH_KEY" >/dev/null
+    log_ok "Deploy Key 已生成: $SSH_KEY"
+fi
+ssh-keyscan -t ed25519,rsa github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+sort -u "$HOME/.ssh/known_hosts" -o "$HOME/.ssh/known_hosts" 2>/dev/null || true
+
+BACKUP_REPO_SSH="${BACKUP_REPO_SSH:-}"
+# 备份仓库每人不同：环境变量没给时，交互终端里现场询问（回车跳过备份）
+if [ -z "${BACKUP_REPO:-}" ] && [ -z "$BACKUP_REPO_SSH" ] && [ -t 0 ]; then
+    echo ""
+    echo "备份仓库（填你自己的 GitHub 仓库，例如 yourname/baihu-backup）"
+    read -r -p "请输入备份仓库 owner/repo（直接回车跳过备份）: " BACKUP_REPO || true
+fi
+if [ -z "$BACKUP_REPO_SSH" ] && [ -n "${BACKUP_REPO:-}" ]; then
+    case "$BACKUP_REPO" in
+        git@github.com:*) BACKUP_REPO_SSH="$BACKUP_REPO" ;;
+        https://github.com/*) BACKUP_REPO_SSH="git@github.com:${BACKUP_REPO#https://github.com/}" ;;
+        */*) BACKUP_REPO_SSH="git@github.com:${BACKUP_REPO}.git" ;;
+        *) log_warn "BACKUP_REPO 格式无法识别: $BACKUP_REPO" ;;
+    esac
+    case "$BACKUP_REPO_SSH" in *.git) ;; *) [ -n "$BACKUP_REPO_SSH" ] && BACKUP_REPO_SSH="${BACKUP_REPO_SSH}.git" ;; esac
+fi
+
+fetch_sibling "backup.sh" "$BAIHU_DIR/backup.sh"
+chmod +x "$BAIHU_DIR/backup.sh"
+# 面板任务默认工作目录是 data/scripts，任务命令 bash backup.sh 要在那里能找到
+mkdir -p "$BAIHU_DIR/data/scripts"
+cp "$BAIHU_DIR/backup.sh" "$BAIHU_DIR/data/scripts/backup.sh"
+chmod +x "$BAIHU_DIR/data/scripts/backup.sh"
+
+# ---------- 从备份仓库自动还原（全新装时默认开，RESTORE_BACKUP=0 关） ----------
+RESTORED=0
+RESTORED_FILE=""
+DO_RESTORE=0
+if [ -n "$BACKUP_REPO_SSH" ]; then
+    if [ "${RESTORE_BACKUP:-}" = "1" ]; then
+        DO_RESTORE=1
+    elif [ "${RESTORE_BACKUP:-}" != "0" ] && [ ! -f "$BAIHU_DIR/data/baihu.db" ]; then
+        DO_RESTORE=1
+    elif [ "${RESTORE_BACKUP:-}" != "0" ] && [ -t 0 ] && [ "${RESTORE_BACKUP:-}" = "" ]; then
+        read -r -p "检测到已有数据，是否从备份仓库拉取最新备份覆盖还原？[y/N] " ANS || true
+        case "$ANS" in y|Y|yes|YES) DO_RESTORE=1 ;; esac
+    fi
+fi
+# 注意：首次启动抓密码那步已生成空 DB 时，上面“无 DB”判断不成立；
+# 用“是否刚抓到默认密码”识别全新装：抓到了说明是全新装，允许自动还原覆盖。
+if [ -n "$BACKUP_REPO_SSH" ] && [ "${RESTORE_BACKUP:-}" != "0" ] && [ -n "$DEFAULT_PASSWORD" ]; then
+    DO_RESTORE=1
+fi
+if [ "$DO_RESTORE" = "1" ]; then
+    log_info "从备份仓库拉取最新备份还原..."
+    TMP_REPO=$(mktemp -d)
+    if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+        git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$TMP_REPO/repo" >/dev/null 2>&1; then
+        LATEST_ZIP=$(ls "$TMP_REPO/repo"/backup_*.zip 2>/dev/null | sort | tail -n 1 || true)
+        if [ -n "$LATEST_ZIP" ]; then
+            mkdir -p "$BAIHU_DIR/data/backups"
+            cp "$LATEST_ZIP" "$BAIHU_DIR/data/backups/"
+            if (cd "$BAIHU_DIR" && ./baihu restore "data/backups/$(basename "$LATEST_ZIP")"); then
+                RESTORED=1
+                RESTORED_FILE="$(basename "$LATEST_ZIP")"
+                log_ok "已从备份还原: $RESTORED_FILE"
+            else
+                log_warn "备份还原失败，继续全新安装"
+            fi
+        else
+            log_warn "备份仓库里没有 backup_*.zip，跳过还原"
+        fi
+    else
+        log_warn "备份仓库拉取失败（多半是公钥还没加到仓库），跳过还原；加好公钥后重跑即可自动还原"
+    fi
+    rm -rf "$TMP_REPO"
+fi
+
+# 配置文件：保留已有 ADMIN_PASSWORD（用户改过密码时不覆盖）
+EXISTING_PASS=""
+[ -f "$CONFIG_FILE" ] && EXISTING_PASS=$(grep -E '^ADMIN_PASSWORD=' "$CONFIG_FILE" | tail -1 | cut -d= -f2- || true)
+if [ "$RESTORED" = "1" ]; then
+    # 还原后是原面板的账号密码，刚抓到的默认密码已失效
+    FINAL_PASS="${ADMIN_PASSWORD:-$EXISTING_PASS}"
+    if [ -z "$FINAL_PASS" ] && [ -t 0 ]; then
+        read -r -s -p "请输入还原后面板的原管理员密码（供备份脚本登录用，回车跳过）: " FINAL_PASS || true
+        echo ""
+    fi
+else
+    FINAL_PASS="${ADMIN_PASSWORD:-${EXISTING_PASS:-$DEFAULT_PASSWORD}}"
+fi
+cat > "$CONFIG_FILE" <<EOF
+# 白虎面板备份配置（install.sh 生成，勿提交到仓库）
+BACKUP_REPO_SSH="$BACKUP_REPO_SSH"
+BACKUP_BRANCH="$BACKUP_BRANCH"
+KEEP_BACKUPS="$KEEP_BACKUPS"
+ADMIN_USERNAME="$ADMIN_USERNAME"
+ADMIN_PASSWORD="$FINAL_PASS"
+EOF
+chmod 600 "$CONFIG_FILE"
+log_ok "备份配置已写入 $CONFIG_FILE"
+
+BACKUP_READY=0
+if [ -n "$BACKUP_REPO_SSH" ]; then
+    if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+        git ls-remote "$BACKUP_REPO_SSH" >/dev/null 2>&1; then
+        log_ok "Deploy Key 已生效，备份仓库可达"
+        BACKUP_READY=1
+    else
+        log_warn "备份仓库暂时不可达（多半是公钥还没加到仓库）"
+    fi
+fi
+
+# ---------- AlwaysData 站点自动配置 ----------
+SITE_DONE=0
+SITE_CMD="./start.sh"
+SITE_WD="www"
+
+ad_api() {
+    # $1=方法 $2=路径 $3=JSON(可选)
+    if [ -n "${3:-}" ]; then
+        curl -sS -X "$1" --basic --user "${AD_API_KEY} account=${AD_ACCOUNT}:" \
+            -H 'Content-Type: application/json' -H 'alwaysdata-synchronous: 1' \
+            -d "$3" "https://api.alwaysdata.com/v1$2"
+    else
+        curl -sS -X "$1" --basic --user "${AD_API_KEY} account=${AD_ACCOUNT}:" \
+            "https://api.alwaysdata.com/v1$2"
+    fi
+}
+
+if [ -n "${AD_API_KEY:-}" ]; then
+    log_info "通过 AlwaysData API 配置站点..."
+    if [ -z "${AD_SITE_ID:-}" ]; then
+        AD_SITE_ID=$(ad_api GET "/site/" | python3 -c "
+import sys, json
+sites = json.load(sys.stdin)
+target = '${BAIHU_USER}.alwaysdata.net'
+for s in sites:
+    addrs = s.get('addresses') or []
+    if any(target == a or a.startswith(target + '/') for a in addrs):
+        print(s['id']); break
+" 2>/dev/null || true)
+    fi
+    if [ -n "${AD_SITE_ID:-}" ]; then
+        PAYLOAD=$(python3 -c "
+import json
+print(json.dumps({'type':'user_program','command':'$SITE_CMD','working_directory':'$SITE_WD'}))
+")
+        RESP=$(ad_api PATCH "/site/${AD_SITE_ID}/" "$PAYLOAD" || true)
+        if echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d.get('type')=='user_program'" 2>/dev/null; then
+            ad_api POST "/site/${AD_SITE_ID}/restart/" "" >/dev/null || true
+            log_ok "站点已配置并重启（site #${AD_SITE_ID}）"
+            SITE_DONE=1
+        else
+            log_warn "API 配置未确认成功，响应: $(echo "$RESP" | head -c 300)"
+        fi
+    else
+        log_warn "未找到 ${BAIHU_USER}.alwaysdata.net 对应站点"
+    fi
+fi
+
+if [ "$SITE_DONE" != "1" ] && [ -n "${AD_ADMIN_EMAIL:-}" ] && [ -n "${AD_ADMIN_PASSWORD:-}" ]; then
+    log_info "通过后台网页表单配置站点..."
+    fetch_sibling "ad_site_config.py" "$BAIHU_DIR/ad_site_config.py"
+    if AD_ADMIN_EMAIL="$AD_ADMIN_EMAIL" AD_ADMIN_PASSWORD="$AD_ADMIN_PASSWORD" \
+        python3 "$BAIHU_DIR/ad_site_config.py" \
+            --account "$AD_ACCOUNT" --site-address "${BAIHU_USER}.alwaysdata.net" \
+            --command "$SITE_CMD" --working-directory "$SITE_WD"; then
+        log_ok "站点已通过网页表单配置"
+        SITE_DONE=1
+    else
+        log_warn "网页表单配置失败，见下方手动步骤"
+    fi
+fi
+
+# ---------- 健康检查 ----------
+PROJECT_URL="https://${BAIHU_USER}.alwaysdata.net"
+if [ "$SITE_DONE" = "1" ]; then
+    log_info "等待站点生效并健康检查..."
+    for _ in $(seq 1 15); do
+        CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$PROJECT_URL/" || echo 000)
+        if [ "$CODE" = "200" ]; then log_ok "面板可访问: $PROJECT_URL (HTTP 200)"; break; fi
+        sleep 4
+    done
+fi
+
+# ---------- 自动创建「本机备份」定时任务 ----------
+TASK_DONE=0
+if [ "$SITE_DONE" = "1" ] && [ -n "$BACKUP_REPO_SSH" ] && [ -n "$FINAL_PASS" ]; then
+    log_info "在面板里自动创建「本机备份」任务..."
+    CK=$(mktemp)
+    curl -s -o /dev/null -c "$CK" "$PROJECT_URL/api/v1/auth/login" \
+        -H 'content-type: application/json' \
+        --data-raw "{\"username\":\"$ADMIN_USERNAME\",\"password\":\"$FINAL_PASS\"}" || true
+    EXIST=$(curl -s -b "$CK" --max-time 15 "$PROJECT_URL/api/v1/tasks?page=1&page_size=50" \
+        | python3 -c "import sys,json; d=json.load(sys.stdin); print(any(t.get('name')=='本机备份' for t in d.get('data',{}).get('data',[])))" 2>/dev/null || echo False)
+    if [ "$EXIST" = "True" ]; then
+        log_ok "「本机备份」任务已存在，跳过创建"
+        TASK_DONE=1
+    else
+        RESP=$(curl -s -b "$CK" --max-time 15 -X POST "$PROJECT_URL/api/v1/tasks" \
+            -H 'content-type: application/json' \
+            --data-raw '{"name":"本机备份","command":"bash backup.sh","schedule":"0 0 4 * * *"}' || true)
+        if echo "$RESP" | python3 -c "import sys,json; assert json.load(sys.stdin).get('code')==200" 2>/dev/null; then
+            log_ok "「本机备份」任务已创建（每天 04:00）"
+            TASK_DONE=1
+        else
+            log_warn "任务自动创建失败，响应: $(echo "$RESP" | head -c 200)"
+        fi
+    fi
+    rm -f "$CK"
+fi
+
+# ---------- 汇总 ----------
+echo ""
+echo "=========================================="
+echo "  安装完成"
+echo "=========================================="
+echo "  面板地址: $PROJECT_URL"
+echo "  用户名:   $ADMIN_USERNAME"
+if [ "$RESTORED" = "1" ]; then
+    echo "  数据:     已从备份还原（$RESTORED_FILE），用原面板密码登录"
+    [ -z "$FINAL_PASS" ] && echo "  提醒:     备份配置里还没有面板密码，填一下 $CONFIG_FILE 的 ADMIN_PASSWORD 备份才能跑"
+elif [ -n "$DEFAULT_PASSWORD" ]; then
+    echo "  密码:     $DEFAULT_PASSWORD  （首次登录后请修改，并同步更新 $CONFIG_FILE 里的 ADMIN_PASSWORD）"
+elif [ -n "$FINAL_PASS" ]; then
+    echo "  密码:     沿用已有配置（见 $CONFIG_FILE）"
+else
+    echo "  密码:     查看日志: tail ~/www/logs/baihu-init.log"
+fi
+echo ""
+if [ -z "$BACKUP_REPO_SSH" ]; then
+    echo "  备份状态: 已跳过（未填备份仓库）。以后想启用，二选一："
+    echo "    1) 重跑: BACKUP_REPO=你的owner/你的repo bash install.sh"
+    echo "    2) 编辑 $CONFIG_FILE 填 BACKUP_REPO_SSH，再把下面公钥加到仓库"
+    echo "  Deploy Key 公钥（备份仓库 Settings → Deploy keys，勾 Allow write access）："
+else
+    echo "  Deploy Key 公钥（加到备份仓库 Settings → Deploy keys，勾 Allow write access）："
+fi
+echo "  ------------------------------------------------------------------"
+cat "${SSH_KEY}.pub"
+echo "  ------------------------------------------------------------------"
+if [ -n "$BACKUP_REPO_SSH" ]; then
+    if [ "$TASK_DONE" = "1" ]; then
+        echo "  备份状态: 「本机备份」任务已就绪（每天 04:00 自动跑 bash backup.sh）"
+    elif [ "$BACKUP_READY" = "1" ]; then
+        echo "  备份状态: 已连通，在面板建定时任务「本机备份」: bash backup.sh（规则 0 0 4 * * *）"
+    else
+        echo "  备份状态: 公钥加好后，在面板建定时任务「本机备份」: bash backup.sh（规则 0 0 4 * * *）"
+    fi
+fi
+if [ "$SITE_DONE" != "1" ]; then
+    echo ""
+    log_warn "站点还差最后一步（没拿到 API Key / 后台密码时走手动）："
+    echo "  打开 https://admin.alwaysdata.com/site/ → 站点 Edit →"
+    echo "  Type: User program | Command: ./start.sh | Working directory: www → Submit → Restart"
+    echo "  提示：API Key 在 Profile → Tokens 生成（需先开 2FA），生成后重跑:"
+    echo "        AD_API_KEY=xxx bash install.sh   即可自动完成这一步"
+fi
+echo "=========================================="

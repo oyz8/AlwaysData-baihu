@@ -3,60 +3,88 @@
 > ⭐ **如果对你有帮助，欢迎点个 Star 支持一下！**
 > 👉 注册地址：[https://admin.alwaysdata.com/](https://admin.alwaysdata.com/)
 
-一键在 **AlwaysData 免费主机** 部署白虎面板，自动完成下载、配置并获取初始密码，适合快速搭建轻量级管理面板。
+一键在 **AlwaysData 免费主机** 部署白虎面板：SSH 里一条命令跑完下载、配置、站点切换和 GitHub 备份（Deploy Key），不用再进后台逐项设置。
 
 ---
 
 ## ✨ 项目特性
 
-* 🚀 一键安装，无需手动编译
+* 🚀 SSH 一条命令装完（免交互，环境变量驱动）
 * 🔐 自动获取默认管理员密码
+* 🌐 站点自动改成 User program 并重启（API Key / 后台密码二选一自动完成）
 * 📦 内置 SQLite，开箱即用
-* 🧹 自动清理旧进程，避免冲突
-* 📝 自动生成配置文件
-* 💡 完全适配 AlwaysData 环境
+* 🔑 备份改走 GitHub Deploy Key，不再用 `GH_TOKEN`，面板里不用填一堆 `GH_*` 变量
+* 🧹 重跑即升级：保留 `data/` 和 `configs/`，只换主程序
 
 ---
 
 ## 📦 安装方式
 
-进入 SSH 后执行以下命令：
+先在 AlwaysData 后台开启 SSH 并加好你的 SSH 公钥（Remote access → SSH/SFTP → SSH keys），然后 SSH 登录执行：
 
 ```bash
-bash <(curl -sL https://raw.githubusercontent.com/oyz8/AlwaysData-baihu/main/baihu-install.sh)
+bash <(curl -sL https://raw.githubusercontent.com/oyz8/AlwaysData-baihu/main/install.sh)
 ```
 
----
+脚本是公用的，**备份仓库每人不同**：跑到备份那一步会停下来让你输入你自己的仓库（`owner/repo`），直接回车就跳过备份（之后重跑补上也行）。
 
-## 🎬 SSH 教程视频
+想免交互一次跑完，也可以把参数带在命令里：
 
-👉 点击观看（从关键步骤开始）：
-[https://youtu.be/uUdm1CuWOcM?t=126](https://youtu.be/uUdm1CuWOcM?t=126)
+```bash
+# 有 API Key（Profile → Tokens 生成，需先开 2FA）时，站点也自动改好
+AD_API_KEY=你的APIKey BACKUP_REPO=你的owner/你的repo \
+bash <(curl -sL https://raw.githubusercontent.com/oyz8/AlwaysData-baihu/main/install.sh)
 
-> 💡 如果你不会连接 SSH，强烈建议先看这个视频
-
----
-
-## 📁 安装目录说明
-
-默认安装路径：
-
-```
-~/www
+# 没有 API Key 时，用后台邮箱密码自动改站点
+AD_ADMIN_EMAIL=you@example.com AD_ADMIN_PASSWORD=你的后台密码 BACKUP_REPO=你的owner/你的repo \
+bash <(curl -sL https://raw.githubusercontent.com/oyz8/AlwaysData-baihu/main/install.sh)
 ```
 
-目录结构：
+两个都不给也能装，最后会打印手动改站点的步骤，补上后再重跑同一条命令即可自动完成。
+
+脚本会依次做完：
+
+1. 下载最新版白虎面板到 `~/www`，生成 `configs/config.ini` 和 `start.sh`（启动时把 AlwaysData 分配的 `PORT` 同步进配置）
+2. 首次启动抓取默认管理员密码
+3. 生成备份用 Deploy Key（`~/.ssh/baihu_backup_ed25519`），写好 `backup.sh` 和 `~/.config/baihu-backup.env`
+4. 把站点改成 **User program**（Command `./start.sh`，Working directory `www`）并重启
+5. 健康检查 `https://你的用户名.alwaysdata.net`
+6. 站点自动配置成功且填了备份仓库时，自动在面板里建好「本机备份」定时任务（每天 04:00）
+
+## 🔑 备份（Deploy Key）
+
+安装结束会打印一把公钥。把它加到备份仓库：
 
 ```
-www/
-├── baihu              # 主程序
-├── configs/
-│   └── config.ini     # 配置文件
-├── logs/
-│   └── baihu-init.log # 启动日志
+备份仓库 → Settings → Deploy keys → Add deploy key
+Title: baihu-backup
+Key:   （粘贴脚本打印的公钥）
+☑ Allow write access
 ```
 
----
+站点自动配置成功时，脚本已经帮你在面板建好「本机备份」任务；没自动建成的（手动改站点的情况），自己建一个：
+
+```
+名称: 本机备份
+命令: bash backup.sh
+定时规则: 0 0 4 * * *   （每天 04:00）
+```
+
+`backup.sh` 会触发面板生成备份 zip，再用 Deploy Key 通过 git 推送到备份仓库（保留最近 5 份，可用 `KEEP_BACKUPS` 改），并更新仓库 README。配置都在 `~/.config/baihu-backup.env`（权限 600），**改过面板管理员密码后记得同步改这个文件里的 `ADMIN_PASSWORD`**。
+
+恢复：把备份 zip 下载到 `~/www/data/backups/`，在面板系统设置里恢复，或用 `baihu restore` 命令。
+
+## ♻️ 从备份仓库直接还原安装
+
+换新账号/新主机时，不用从零配：安装时填了备份仓库、且是全新安装，脚本会**自动**用 Deploy Key 拉取仓库里最新的 `backup_*.zip` 并还原（任务、脚本、环境变量、设置全回来），然后照常建好备份任务。
+
+```bash
+BACKUP_REPO=你的owner/你的repo bash install.sh   # 全新装自动还原
+RESTORE_BACKUP=0 BACKUP_REPO=... bash install.sh # 不想还原时关掉
+RESTORE_BACKUP=1 BACKUP_REPO=... bash install.sh # 已有数据时强制覆盖还原
+```
+
+注意：还原后是原面板的账号密码，脚本会让你输入原密码写入备份配置（供 `backup.sh` 登录用）；跳过的话记得手动填 `~/.config/baihu-backup.env` 的 `ADMIN_PASSWORD`。如果公钥还没加到备份仓库，拉取会失败并自动降级为全新安装，加好公钥重跑即可。
 
 ## 🔑 默认登录信息
 
@@ -67,90 +95,41 @@ www/
 密码:   自动生成（脚本输出）
 ```
 
-### ❗ 未获取到密码？
+没抓到密码时看日志：`tail ~/www/logs/baihu-init.log`
 
-执行：
+## ⚙️ 手动改站点（兜底）
 
-```bash
-tail ~/www/logs/baihu-init.log
-```
+没给 API Key / 后台密码时，手动一次即可：
 
----
+1. 打开 https://admin.alwaysdata.com/site/ → 站点 **Edit**
+2. Type 选 **User program**，Command 填 `./start.sh`，Working directory 填 `www`
+3. **Submit** 保存，再点 **Restart**
 
-## ⚙️ AlwaysData 后台配置
-
-安装完成后，需要在 AlwaysData 控制台设置运行方式：
-
-### 操作步骤
-
-1. 打开控制台
-   👉 [https://admin.alwaysdata.com/site/](https://admin.alwaysdata.com/site/)
-
-2. 进入：
+## 📁 目录说明
 
 ```
-Sites → 选择站点 → Modify
+~/www/
+├── baihu            # 主程序
+├── start.sh         # 启动包装（同步 PORT 到配置）
+├── backup.sh        # Deploy Key 备份脚本
+├── configs/config.ini
+├── data/            # 数据库、脚本、备份
+└── logs/
+~/.config/baihu-backup.env   # 备份配置（600，勿提交）
+~/.ssh/baihu_backup_ed25519  # 备份 Deploy Key 私钥（勿外传）
 ```
-
-![配置示例](img/1.png)
-
-3. 修改为：
-
-```
-Configuration:     User program
-Command:           ./baihu server
-Working directory: /home/你的用户名/www
-```
-
-![运行配置](img/2.png)
-
-4. 保存并重启：
-
-```
-Submit → Restart
-```
-
-![重启示例](img/3.png)
-
----
-
-## 🌐 面板访问地址
-
-```
-https://你的用户名.alwaysdata.net
-```
-
----
 
 ## ❗ 常见问题
 
-### 1️⃣ 无法访问面板
-
-* 确认已点击 **Restart**
-* 检查配置是否正确
-* 等待 1~2 分钟生效
-
----
-
-### 2️⃣ 获取不到默认密码
-
-```bash
-cat ~/www/logs/baihu-init.log
-```
-
----
+* **面板打不开**：确认站点已 Restart，等 1~2 分钟；看 `~/www/logs/`。
+* **备份推送失败**：多半是公钥没加到备份仓库或没勾 Allow write access；手动跑一次 `bash ~/www/backup.sh` 看报错。
+* **改了面板密码后备份失败**：同步更新 `~/.config/baihu-backup.env` 的 `ADMIN_PASSWORD`。
+* **升级面板**：重跑安装命令即可（默认保留数据；全新装加 `INSTALL_MODE=fresh`）。
 
 ## ⭐ 支持项目
 
-如果这个项目对你有帮助：
-
-👉 点个 **Star ⭐** 就是最大的支持！
-
----
+点个 **Star ⭐** 就是最大的支持！
 
 ## ⚖️ 免责声明
 
-本项目仅供学习与研究使用。
-使用本脚本产生的任何后果由使用者自行承担，请遵守 AlwaysData 的相关服务条款。
-
----
+本项目仅供学习与研究使用。使用本脚本产生的任何后果由使用者自行承担，请遵守 AlwaysData 的相关服务条款。
