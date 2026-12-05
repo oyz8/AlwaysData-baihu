@@ -459,7 +459,10 @@ if [ "$SITE_DONE" != "1" ]; then
     log_warn "站点还差最后一步（没拿到 API Key / 后台密码时走手动）："
     echo "  打开 https://admin.alwaysdata.com/site/ → 站点 Edit →"
     echo "  Type: User program | Command: ./start.sh | Working directory: www → Submit → Restart"
-    echo "  提示：API Key 在 Profile → Tokens 生成（需先开 2FA），生成后重跑:"
-    echo "        AD_API_KEY=xxx bash install.sh   即可自动完成这一步"
+    echo "  想自动完成这一步，二选一重跑（不用 API Key 也可以）："
+    echo "    1) 后台邮箱密码（无需开 2FA）:"
+    echo "       AD_ADMIN_EMAIL=你的后台邮箱 AD_ADMIN_PASSWORD=你的后台密码 bash install.sh"
+    echo "    2) API Key（Profile → Tokens 生成，需先开 2FA）:"
+    echo "       AD_API_KEY=xxx bash install.sh"
 fi
 echo "=========================================="
