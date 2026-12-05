@@ -513,6 +513,29 @@ mkdir -p logs data
 fetch_sibling "start.sh" "$BAIHU_DIR/start.sh"
 chmod +x "$BAIHU_DIR/start.sh"
 
+# ---------- 语言管理工具 mise（面板「语言依赖」页面要用，缺了会报错） ----------
+# 装到 ~/.local/bin（start.sh 已把该目录加进 PATH）；失败不中断安装（MISE_INSTALL=0 可跳过）
+if [ "${MISE_INSTALL:-1}" != "0" ] && [ ! -x "$HOME/.local/bin/mise" ]; then
+    log_info "正在安装语言管理工具 mise（面板里装 Python/Node 等语言要用）..."
+    MISE_TAG=$(curl -sSf "https://api.github.com/repos/jdx/mise/releases/latest" \
+        | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'])" 2>/dev/null || true)
+    if [ -n "$MISE_TAG" ]; then
+        MISE_TMP=$(mktemp -d)
+        if curl -fsSL -o "$MISE_TMP/mise.tar.gz" \
+            "https://github.com/jdx/mise/releases/download/${MISE_TAG}/mise-${MISE_TAG}-linux-x64.tar.gz" \
+            && tar -xzf "$MISE_TMP/mise.tar.gz" -C "$MISE_TMP"; then
+            mkdir -p "$HOME/.local/bin"
+            cp "$MISE_TMP/mise/bin/mise" "$HOME/.local/bin/mise" && chmod +x "$HOME/.local/bin/mise"
+            log_ok "mise 已安装（$MISE_TAG）"
+        else
+            log_warn "mise 下载失败，面板「语言依赖」页面暂时用不了（不影响其他功能，可重跑安装补装）"
+        fi
+        rm -rf "$MISE_TMP"
+    else
+        log_warn "获取 mise 版本失败，跳过（不影响其他功能）"
+    fi
+fi
+
 # ---------- 首次启动获取默认密码 ----------
 DEFAULT_PASSWORD=""
 if [ ! -f "./data/baihu.db" ]; then

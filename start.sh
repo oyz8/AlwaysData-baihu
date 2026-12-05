@@ -7,4 +7,6 @@ cd "$(dirname "$0")"
 if [ -n "${PORT:-}" ] && [ -f configs/config.ini ]; then
     sed -i "s/^port = .*/port = ${PORT}/" configs/config.ini
 fi
+# 面板「语言依赖」要用 mise（装在 ~/.local/bin），任务里用 mise 装的语言走 shims 目录
+export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
 exec ./baihu server
