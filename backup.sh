@@ -36,6 +36,22 @@ REPO_DIR="${BACKUP_WORKDIR:-$HOME/baihu-backup-repo}"
 SSH_KEY="${BACKUP_SSH_KEY:-$HOME/.ssh/baihu_backup_ed25519}"
 export GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
 
+panel_label() {
+    # 通知里标明是哪个面板发的：面板标题（数据库里读）+ 面板地址
+    local t
+    t=$(python3 - "$WORK_DIR/data/baihu.db" <<'PYEOF' 2>/dev/null
+import sqlite3, sys
+try:
+    c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+    r = c.execute("select value from baihu_settings where section='site' and key='title'").fetchone()
+    print(r[0] if r and r[0] else "")
+except Exception:
+    print("")
+PYEOF
+)
+    echo "${t:-白虎面板} https://$(whoami).alwaysdata.net"
+}
+
 notify_panel() {
     # 走面板自己的消息推送：POST /api/v1/notify/send（notify-token 头鉴权）
     # token 和渠道默认从 baihu.db 读（面板「消息推送」页生成 Token 后自动生效），
@@ -67,9 +83,11 @@ PYEOF
         IFS=',' read -ra _cids <<< "$channels"
         for cid in "${_cids[@]}"; do
             [ -n "$cid" ] || continue
+            local payload
+            payload=$(python3 -c "import json,sys; print(json.dumps({'channel_id':sys.argv[1],'title':'白虎面板备份','text':sys.argv[2]}))" "$cid" "$1" 2>/dev/null)
             if curl -s --max-time 10 -X POST "$base/api/v1/notify/send" \
                 -H 'Content-Type: application/json' -H "notify-token: $token" \
-                -d "{\"channel_id\":\"$cid\",\"title\":\"白虎面板备份\",\"text\":\"$1\"}" 2>/dev/null \
+                -d "$payload" 2>/dev/null \
                 | grep -q '"code":200'; then
                 ok=0
             fi
@@ -84,14 +102,19 @@ notify() {
     # 先走面板通知，面板没配（无 Token/无渠道）再回退 PushPlus 直推
     notify_panel "$1" && return 0
     [ -n "${PUSHPLUS_TOKEN:-}" ] || return 0
+    local payload
+    payload=$(python3 -c "import json,sys; print(json.dumps({'token':sys.argv[1],'title':'白虎面板备份','content':sys.argv[2]}))" "$PUSHPLUS_TOKEN" "$1" 2>/dev/null)
     curl -s -X POST "https://www.pushplus.plus/send" \
         -H 'Content-Type: application/json' \
-        -d "{\"token\":\"$PUSHPLUS_TOKEN\",\"title\":\"白虎面板备份\",\"content\":\"$1\"}" >/dev/null 2>&1 || true
+        -d "$payload" >/dev/null 2>&1 || true
 }
 
 fail() {
     echo "[ERROR] $*" >&2
-    notify "备份失败: $*"
+    notify "备份失败
+面板: $(panel_label)
+原因: $*
+时间: $(date '+%Y-%m-%d %H:%M:%S')"
     exit 1
 }
 
@@ -184,4 +207,8 @@ fi
 
 rm -rf "$SNAP_DIR"
 echo "[SUCCESS] 备份完成: $BACKUP_FILE 🎉"
-notify "备份完成: $BACKUP_FILE ($BACKUP_SIZE)"
+notify "备份完成
+面板: $(panel_label)
+文件: $BACKUP_FILE ($BACKUP_SIZE)
+分支: $BACKUP_BRANCH
+时间: $(date '+%Y-%m-%d %H:%M:%S')"
