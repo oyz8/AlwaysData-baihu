@@ -73,7 +73,14 @@ PYEOF
         [ -z "$token" ] && token="${db_info%%|*}"
         [ -z "$channels" ] && channels="${db_info#*|}"
     fi
-    [ -n "$token" ] && [ -n "$channels" ] || return 1
+    if [ -z "$token" ]; then
+        echo "[提示] 面板还没生成通知 Token，这次备份通知发不出去。请到面板「消息推送 > 脚本」里点「生成 Token」，以后备份完成就能收到通知。"
+        return 1
+    fi
+    if [ -z "$channels" ]; then
+        echo "[提示] 面板「消息推送」里还没有启用任何通知渠道，这次备份通知发不出去。配好渠道（如 PushPlus、Telegram）并启用后就能收到。"
+        return 1
+    fi
     local port
     port=$(grep -oiE 'port[^0-9]*[0-9]+' "$WORK_DIR/configs/config.ini" 2>/dev/null | grep -oE '[0-9]+' | head -1)
     port="${port:-8100}"
