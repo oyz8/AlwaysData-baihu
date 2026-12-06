@@ -28,6 +28,7 @@ set -euo pipefail
 #   AD_ACCOUNT      默认 $(whoami)
 #   AD_SITE_ID      默认自动发现（需 AD_API_KEY）
 #   BACKUP_BRANCH   备份分支（默认 main；交互时可现场填，分支不存在会自动新建）
+#   BAIHU_TUNE_SETTINGS  0=全新装后不自动调面板系统设置（默认调：按免费版规格降并发/缩日志）
 #   KEEP_BACKUPS    默认 5
 #   ADMIN_USERNAME  默认 admin
 #   RESTORE_BACKUP  1=从备份仓库拉取最新备份还原（交互终端里会询问，默认不还原）
@@ -865,6 +866,57 @@ if [ "$SITE_DONE" = "1" ] && [ -n "$BACKUP_REPO_SSH" ] && [ -n "$TASK_PASS" ]; t
         else
             log_warn "任务自动创建失败，响应: $(echo "$RESP" | head -c 200)"
         fi
+    fi
+    rm -f "$CK"
+fi
+
+# ---------- 按 AlwaysData 免费版规格调面板系统设置（仅全新装） ----------
+# 免费版只有 256MB 内存 / 0.25 CPU：调低并发、提前回收内存、缩短日志保留。
+# 还原/升级不动用户已有设置；旧版白虎没有这些配置项时（GET 里查不到
+# mem_watermark_rate）自动跳过。BAIHU_TUNE_SETTINGS=0 可关。
+if [ "$SITE_DONE" = "1" ] && [ -n "$TASK_PASS" ] && [ "${BAIHU_TUNE_SETTINGS:-1}" != "0" ]; then
+    CK=$(mktemp)
+    curl -s -o /dev/null -c "$CK" "$PROJECT_URL/api/v1/auth/login" \
+        -H 'content-type: application/json' \
+        --data-raw "{\"username\":\"$ADMIN_USERNAME\",\"password\":\"$TASK_PASS\"}" || true
+    if curl -s -b "$CK" --max-time 15 "$PROJECT_URL/api/v1/settings/site" \
+        | python3 -c "import sys,json; sys.exit(0 if 'mem_watermark_rate' in json.load(sys.stdin).get('data',{}) else 1)" 2>/dev/null; then
+        log_info "正在按 AlwaysData 免费版规格调整面板系统设置..."
+        SITE_JSON=$(curl -s -b "$CK" --max-time 15 "$PROJECT_URL/api/v1/settings/site")
+        PAYLOAD=$(printf '%s' "$SITE_JSON" | python3 -c "
+import sys, json
+d = json.load(sys.stdin).get('data', {})
+p = {
+  'mem_watermark_rate': '70',
+  'cache_max_mb': '30',
+  'cache_trim_enabled': True,
+  'task_finished_trim': True,
+  'cache_trim_spec': d.get('cache_trim_spec') or '@every 5m',
+  'page_size': d.get('page_size') or '10',
+  'cookie_days': d.get('cookie_days') or '7',
+  'scheduler_log_days': '15',
+  'scheduler_log_max_count': '3000',
+  'push_log_days': '10',
+  'push_log_max_count': '2000',
+  'login_log_days': '15',
+  'login_log_max_count': '500',
+  'system_notice_days': '15',
+  'system_notice_max_count': '300',
+}
+print(json.dumps(p))
+" 2>/dev/null)
+        if [ -n "$PAYLOAD" ] && curl -s -b "$CK" --max-time 15 -X PUT "$PROJECT_URL/api/v1/settings/site" \
+            -H 'content-type: application/json' --data-raw "$PAYLOAD" \
+            | python3 -c "import sys,json; assert json.load(sys.stdin).get('code')==200" 2>/dev/null; then
+            curl -s -b "$CK" --max-time 15 -X PUT "$PROJECT_URL/api/v1/settings/scheduler" \
+                -H 'content-type: application/json' \
+                --data-raw '{"worker_count":"2","queue_size":"50","rate_interval":"200"}' >/dev/null || true
+            log_ok "系统设置已调整（并发 2、内存水位 70%、日志保留缩短）"
+        else
+            log_warn "系统设置调整失败，不影响使用，可在面板系统设置里手动改"
+        fi
+    else
+        log_info "这个白虎版本没有内存水位等新配置项，跳过系统设置调整"
     fi
     rm -f "$CK"
 fi
