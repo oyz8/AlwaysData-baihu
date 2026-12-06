@@ -950,7 +950,7 @@ elif [ -n "$DEFAULT_PASSWORD" ]; then
 else
     echo "  密码:     还是你原来的面板密码（改过就用新密码）"
 fi
-[ -n "$BACKUP_REPO_SSH" ] && echo "  备份:     直接打包数据文件（不需要面板账号密码），存到分支 $BACKUP_BRANCH"
+[ -n "$BACKUP_REPO_SSH" ] && echo "  备份:     存到分支 $BACKUP_BRANCH"
 echo ""
 if [ -z "$BACKUP_REPO_SSH" ]; then
     echo "  备份状态: 没开启。以后想开，重新运行安装命令选开启自动备份即可："

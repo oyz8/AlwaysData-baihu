@@ -132,7 +132,7 @@ fail() {
 [ -f "$SSH_KEY" ] || fail "Deploy Key 私钥不存在: $SSH_KEY（先跑 install.sh 生成，并把公钥加到备份仓库）"
 
 # ---------- 本机快照打包 ----------
-echo "[INFO] 开始备份（直接打包数据文件，不需要面板账号密码）..."
+echo "[INFO] 开始备份..."
 [ -f "$WORK_DIR/data/baihu.db" ] || fail "未找到数据库: $WORK_DIR/data/baihu.db"
 SNAP_DIR=$(mktemp -d)
 BACKUP_FILE="backup_$(date +%Y%m%d_%H%M%S).zip"
