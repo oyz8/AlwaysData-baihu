@@ -14,7 +14,7 @@ set -u
 #  配置来源（优先级：环境变量 > 配置文件）：
 #    配置文件默认 ~/.config/baihu-backup.env（install.sh 生成，chmod 600）
 #    BACKUP_REPO_SSH  git@github.com:OWNER/REPO.git（或 SSH 别名地址）
-#    BACKUP_BRANCH    默认 main
+#    BACKUP_BRANCH    备份分支，默认 main（不存在时首次备份自动新建）
 #    KEEP_BACKUPS     默认 5
 #    PUSHPLUS_TOKEN   可选，填了才推送结果
 ###########################################
@@ -78,15 +78,29 @@ BACKUP_SIZE=$(du -sh "$BACKUP_PATH" | cut -f1)
 echo "[INFO] 备份文件: $BACKUP_FILE ($BACKUP_SIZE)"
 
 # ---------- 通过 Deploy Key 推送到 GitHub ----------
-echo "[INFO] 连接备份仓库..."
+echo "[INFO] 连接备份仓库（分支: $BACKUP_BRANCH）..."
 if [ ! -d "$REPO_DIR/.git" ]; then
-    git clone --branch "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$REPO_DIR" \
-        || fail "克隆备份仓库失败（Deploy Key 是否已添加到仓库并勾选 Allow write access？）"
+    if ! git clone --branch "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$REPO_DIR" 2>/dev/null; then
+        # 分支还不存在：先克隆仓库默认分支，下面会把目标分支建出来
+        git clone "$BACKUP_REPO_SSH" "$REPO_DIR" \
+            || fail "克隆备份仓库失败（Deploy Key 是否已添加到仓库并勾选 Allow write access？）"
+    fi
 fi
 cd "$REPO_DIR" || fail "无法进入备份仓库目录"
 git config user.name "baihu-backup" >/dev/null 2>&1 || true
 git config user.email "baihu-backup@localhost" >/dev/null 2>&1 || true
-git pull --ff-only origin "$BACKUP_BRANCH" || fail "拉取备份仓库失败"
+git fetch origin >/dev/null 2>&1 || true
+if git show-ref --verify --quiet "refs/heads/$BACKUP_BRANCH"; then
+    git checkout "$BACKUP_BRANCH" >/dev/null 2>&1 || fail "切换到备份分支失败: $BACKUP_BRANCH"
+elif git show-ref --verify --quiet "refs/remotes/origin/$BACKUP_BRANCH"; then
+    git checkout -b "$BACKUP_BRANCH" "origin/$BACKUP_BRANCH" >/dev/null 2>&1 || fail "切换到备份分支失败: $BACKUP_BRANCH"
+else
+    echo "[INFO] 分支 $BACKUP_BRANCH 还不存在，首次备份时自动新建"
+    git checkout -b "$BACKUP_BRANCH" >/dev/null 2>&1 || git checkout --orphan "$BACKUP_BRANCH" >/dev/null 2>&1 || fail "新建备份分支失败: $BACKUP_BRANCH"
+fi
+if git ls-remote --exit-code origin "refs/heads/$BACKUP_BRANCH" >/dev/null 2>&1; then
+    git pull --ff-only origin "$BACKUP_BRANCH" || fail "拉取备份仓库失败"
+fi
 
 cp "$BACKUP_PATH" "./$BACKUP_FILE" || fail "复制备份文件失败"
 
@@ -109,7 +123,7 @@ if git diff --cached --quiet; then
     echo "[INFO] 无变化，跳过提交"
 else
     git commit -m "备份: $BACKUP_FILE ($BACKUP_SIZE)" >/dev/null || fail "提交失败"
-    git push origin "$BACKUP_BRANCH" || fail "推送失败（Deploy Key 写权限？）"
+    git push -u origin "$BACKUP_BRANCH" || fail "推送失败（Deploy Key 写权限？）"
     echo "[SUCCESS] 备份已推送 ✓"
 fi
 

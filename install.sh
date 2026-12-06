@@ -27,7 +27,7 @@ set -euo pipefail
 #                   交互终端里不设此变量会出菜单选择
 #   AD_ACCOUNT      默认 $(whoami)
 #   AD_SITE_ID      默认自动发现（需 AD_API_KEY）
-#   BACKUP_BRANCH   默认 main
+#   BACKUP_BRANCH   备份分支（默认 main；交互时可现场填，分支不存在会自动新建）
 #   KEEP_BACKUPS    默认 5
 #   ADMIN_USERNAME  默认 admin
 #   RESTORE_BACKUP  1=从备份仓库拉取最新备份还原（交互终端里会询问，默认不还原）
@@ -38,6 +38,7 @@ BAIHU_USER=$(whoami)
 BAIHU_DIR="${BAIHU_DIR:-/home/${BAIHU_USER}/www}"
 AD_ACCOUNT="${AD_ACCOUNT:-$BAIHU_USER}"
 INSTALL_MODE="${INSTALL_MODE:-}"   # 默认值在下方模式选择里定（交互菜单需要先判断是否已指定）
+BACKUP_BRANCH_SET="${BACKUP_BRANCH:+1}"
 BACKUP_BRANCH="${BACKUP_BRANCH:-main}"
 KEEP_BACKUPS="${KEEP_BACKUPS:-5}"
 BACKUP_REPO="${BACKUP_REPO:-}"
@@ -86,6 +87,35 @@ build_repo_ssh() {
         esac
         case "$BACKUP_REPO_SSH" in *.git) ;; *) [ -n "$BACKUP_REPO_SSH" ] && BACKUP_REPO_SSH="${BACKUP_REPO_SSH}.git" ;; esac
     fi
+}
+
+ask_backup_branch() {
+    # 交互时问备份分支（环境变量 BACKUP_BRANCH 已给则不问）；回车用 main
+    [ -t 0 ] || return 0
+    [ -n "$BACKUP_BRANCH_SET" ] && return 0
+    while true; do
+        read -r -p "备份存到哪个分支？直接回车用 main；想和别的备份分开可以填个新名字（没有会自动新建）: " ANS_BRANCH || true
+        ANS_BRANCH="${ANS_BRANCH:-main}"
+        if git check-ref-format --branch "$ANS_BRANCH" >/dev/null 2>&1; then
+            BACKUP_BRANCH="$ANS_BRANCH"
+            break
+        fi
+        echo "  分支名不合法（不能有空格和特殊符号），换个名字试试"
+    done
+    [ "$BACKUP_BRANCH" != "main" ] && log_info "备份分支: $BACKUP_BRANCH"
+}
+
+clone_backup_repo() {
+    # $1=目标目录；返回: 0=克隆成功 1=分支还不存在(没备份) 2=其他失败
+    if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+        git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$1" >/dev/null 2>&1; then
+        return 0
+    fi
+    if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+        git ls-remote --exit-code "$BACKUP_REPO_SSH" "refs/heads/$BACKUP_BRANCH" >/dev/null 2>&1; then
+        return 2
+    fi
+    return 1
 }
 
 ensure_backup_ready() {
@@ -282,6 +312,7 @@ if [ "$MODE" = "restore_only" ]; then
             esac
         done
     fi
+    ask_backup_branch
     build_repo_ssh
     if [ -z "$BACKUP_REPO_SSH" ]; then
         log_err "单独还原需要备份仓库，请用 BACKUP_REPO=GitHub用户名/仓库名 指定"
@@ -296,8 +327,12 @@ if [ "$MODE" = "restore_only" ]; then
         exit 1
     fi
     TMP_REPO=$(mktemp -d)
-    if ! GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
-        git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$TMP_REPO/repo" >/dev/null 2>&1; then
+    crc=0; clone_backup_repo "$TMP_REPO/repo" || crc=$?
+    if [ "$crc" = "1" ]; then
+        log_err "备份仓库的 $BACKUP_BRANCH 分支还没有备份，没法还原，未改动现有安装"
+        rm -rf "$TMP_REPO"
+        exit 1
+    elif [ "$crc" != "0" ]; then
         log_err "从备份仓库下载备份失败，没法还原，未改动现有安装"
         rm -rf "$TMP_REPO"
         exit 1
@@ -391,6 +426,7 @@ if [ "$MODE" = "restore" ]; then
             esac
         done
     fi
+    ask_backup_branch
     build_repo_ssh
     if [ -z "$BACKUP_REPO_SSH" ]; then
         log_err "备份还原安装需要备份仓库，请用 BACKUP_REPO=GitHub用户名/仓库名 指定"
@@ -406,8 +442,12 @@ if [ "$MODE" = "restore" ]; then
     fi
     BACKUP_READY=1
     PRECHECK_TMP=$(mktemp -d)
-    if ! GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
-        git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$PRECHECK_TMP/repo" >/dev/null 2>&1; then
+    crc=0; clone_backup_repo "$PRECHECK_TMP/repo" || crc=$?
+    if [ "$crc" = "1" ]; then
+        log_err "备份仓库的 $BACKUP_BRANCH 分支还没有备份，没法还原，未改动现有安装"
+        rm -rf "$PRECHECK_TMP"
+        exit 1
+    elif [ "$crc" != "0" ]; then
         log_err "从备份仓库下载备份失败，没法还原，未改动现有安装"
         rm -rf "$PRECHECK_TMP"
         exit 1
@@ -592,6 +632,7 @@ if [ "$BACKUP_ENABLED" = "1" ]; then
             esac
         done
     fi
+    ask_backup_branch
     build_repo_ssh
     if [ -z "$BACKUP_REPO_SSH" ]; then
         BACKUP_ENABLED=0
@@ -636,10 +677,13 @@ if [ "$BACKUP_ENABLED" = "1" ] && [ "$BACKUP_READY" = "1" ] && [ "${RESTORE_BACK
         LATEST_ZIP="$PRECHECKED_ZIP"
     else
         TMP_REPO=$(mktemp -d)
-        if GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
-            git clone --depth 1 -b "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$TMP_REPO/repo" >/dev/null 2>&1; then
+        crc=0; clone_backup_repo "$TMP_REPO/repo" || crc=$?
+        if [ "$crc" = "0" ]; then
             CLONE_OK=1
             LATEST_ZIP=$(find_latest_backup_zip "$TMP_REPO/repo")
+        elif [ "$crc" = "1" ]; then
+            # 分支还不存在 = 还没备份过，首次备份时 backup.sh 会自动建分支
+            CLONE_OK=1
         fi
     fi
     if [ "$CLONE_OK" = "1" ]; then
@@ -827,7 +871,7 @@ elif [ -n "$DEFAULT_PASSWORD" ]; then
 else
     echo "  密码:     还是你原来的面板密码（改过就用新密码）"
 fi
-[ -n "$BACKUP_REPO_SSH" ] && echo "  备份:     直接打包数据文件（不需要面板账号密码）"
+[ -n "$BACKUP_REPO_SSH" ] && echo "  备份:     直接打包数据文件（不需要面板账号密码），存到分支 $BACKUP_BRANCH"
 echo ""
 if [ -z "$BACKUP_REPO_SSH" ]; then
     echo "  备份状态: 没开启。以后想开，重新运行安装命令选开启自动备份即可："

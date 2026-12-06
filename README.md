@@ -26,7 +26,7 @@
 bash <(curl -sL https://raw.githubusercontent.com/oyz8/AlwaysData-baihu/main/install.sh)
 ```
 
-脚本是公用的，**备份仓库每人不同**：先问是否开启自动备份，开启后让你输入你自己的仓库（`owner/repo`，必须填，输入 `s` 才取消备份）。
+脚本是公用的，**备份仓库每人不同**：先问是否开启自动备份，开启后让你输入你自己的仓库（`owner/repo`，必须填，输入 `s` 才取消备份），再问备份分支（回车用 `main`，填新名字会自动新建）。
 
 交互终端里运行会先出菜单：
 
@@ -82,7 +82,7 @@ Key:   （粘贴脚本打印的公钥）
 定时规则: 0 0 4 * * *   （每天 04:00）
 ```
 
-`backup.sh` 用 Deploy Key 通过 git 推送到备份仓库（保留最近 5 份，可用 `KEEP_BACKUPS` 改），并更新仓库 README。配置都在 `~/.config/baihu-backup.env`（权限 600）：
+`backup.sh` 用 Deploy Key 通过 git 推送到备份仓库（保留最近 5 份，可用 `KEEP_BACKUPS` 改），并更新仓库 README。备份分支默认 `main`，安装时可以现场填别的分支名（不存在会自动新建），免交互用 `BACKUP_BRANCH=分支名` 指定；多台机共用一个备份仓库时，建议每台机用不同分支，互不覆盖。配置都在 `~/.config/baihu-backup.env`（权限 600）：
 
 * **本机快照（免账号密码）**：直接在本机打包数据库（sqlite 在线快照）+ 脚本 + 配置，不登录面板，备份配置里不保存任何面板凭据，改面板账号密码也不影响备份。
 
