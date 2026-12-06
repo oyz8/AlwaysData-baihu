@@ -9,7 +9,7 @@ SSH 一条命令在 **AlwaysData 免费主机** 装好白虎面板：下载、�
 
 ## 📦 安装
 
-先在 AlwaysData 后台开启 SSH 并加好 SSH 公钥（Remote access → SSH/SFTP → SSH keys），SSH 登录后执行：
+SSH 登录后执行：
 
 ```bash
 bash <(curl -sL https://raw.githubusercontent.com/oyz8/AlwaysData-baihu/main/install.sh)
