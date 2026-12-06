@@ -15,6 +15,8 @@
 * 📦 内置 SQLite，开箱即用
 * 🔑 备份改走 GitHub Deploy Key，不再用 `GH_TOKEN`，面板里不用填一堆 `GH_*` 变量
 * 🧹 重跑即升级：保留 `data/` 和 `configs/`，只换主程序
+* 🛠️ 自动装好 mise（面板「语言依赖」要用），全新装后按免费版规格自动调好面板系统设置并生成通知 Token
+* 🔔 备份失败自动通知：走面板自己的消息推送（PushPlus、Telegram 等 16 种渠道），成功不打扰
 
 ---
 
@@ -57,11 +59,13 @@ bash <(curl -sL https://raw.githubusercontent.com/oyz8/AlwaysData-baihu/main/ins
 脚本会依次做完：
 
 1. 下载最新版白虎面板到 `~/www`，生成 `configs/config.ini` 和 `start.sh`（启动时把 AlwaysData 分配的 `PORT` 同步进配置）
-2. 首次启动抓取默认管理员密码
-3. 生成备份用 Deploy Key（`~/.ssh/baihu_backup_ed25519`），写好 `backup.sh` 和 `~/.config/baihu-backup.env`
-4. 把站点改成 **User program**（Command `./start.sh`，Working directory `www`）并重启
-5. 健康检查 `https://你的用户名.alwaysdata.net`
-6. 站点自动配置成功且填了备份仓库时，自动在面板里建好「本机备份」定时任务（每天 04:00）
+2. 自动装好 mise 到 `~/.local/bin`（面板「语言依赖」要用；`MISE_INSTALL=0` 可关）
+3. 首次启动抓取默认管理员密码
+4. 生成备份用 Deploy Key（`~/.ssh/baihu_backup_ed25519`），写好 `backup.sh` 和 `~/.config/baihu-backup.env`
+5. 把站点改成 **User program**（Command `./start.sh`，Working directory `www`）并重启
+6. 健康检查 `https://你的用户名.alwaysdata.net`
+7. 站点自动配置成功且填了备份仓库时，自动在面板里建好「本机备份」定时任务（每天 04:00）
+8. 全新安装时按免费版规格（256MB 内存 / 0.25 CPU）自动调好面板系统设置，并自动生成通知 Token（`BAIHU_TUNE_SETTINGS=0` / `BAIHU_NOTIFY_TOKEN=0` 可关；还原/升级不动已有设置）
 
 ## 🔑 备份（Deploy Key）
 
@@ -88,14 +92,20 @@ Key:   （粘贴脚本打印的公钥）
 
 恢复：面板原生 zip 可在面板系统设置里恢复或用 `baihu restore` 命令；本机快照 zip（含 `baihu.db`）由 `install.sh` 还原时自动识别并解包覆盖，不用手动处理。
 
+备份用浅克隆拉仓库，仓库历史再大也不会把免费版磁盘配额撑爆。
+
+### 🔔 备份失败通知
+
+备份**成功不通知，只有失败才通知**。通知走面板自己的「消息推送」：在面板里配好渠道（PushPlus、Telegram、钉钉、企业微信、飞书等）并启用，失败时就会收到带面板地址和失败原因的消息。通知 Token 全新安装时脚本会自动生成；老安装没生成的话，备份任务日志里会打印提示，去面板「消息推送 > 脚本」点「生成 Token」即可。`NOTIFY_MODE=off` 可关通知。
+
 ## ♻️ 从备份仓库直接还原安装
 
-换新账号/新主机时，不用从零配：安装时填了备份仓库、且是全新安装，脚本会**自动**用 Deploy Key 拉取仓库里最新的 `backup_*.zip` 并还原（任务、脚本、环境变量、设置全回来），然后照常建好备份任务。
+换新账号/新主机时，不用从零配：菜单选「2) 备份还原安装」（或免交互 `INSTALL_MODE=restore`），脚本会先预检备份仓库可达且真有备份，再用 Deploy Key 拉取仓库里最新的 `backup_*.zip` 并还原（任务、脚本、环境变量、设置全回来），然后照常建好备份任务。全新安装（菜单 1）不还原旧备份。
 
 ```bash
-BACKUP_REPO=你的owner/你的repo bash install.sh   # 全新装自动还原
-RESTORE_BACKUP=0 BACKUP_REPO=... bash install.sh # 不想还原时关掉
-RESTORE_BACKUP=1 BACKUP_REPO=... bash install.sh # 已有数据时强制覆盖还原
+INSTALL_MODE=restore BACKUP_REPO=你的owner/你的repo bash install.sh  # 还原安装
+INSTALL_MODE=restore_only BACKUP_REPO=... bash install.sh            # 不重装，只还原数据
+RESTORE_BACKUP=1 BACKUP_REPO=... bash install.sh                     # 已有数据时强制覆盖还原
 ```
 
 注意：Deploy Key 每台机一把、互不通用（私钥只在那台机上，可单独吊销）。全新账号第一次装时，新生成的公钥还没进备份仓库，脚本会停下来打印公钥等你加好（Settings → Deploy keys，勾 Allow write access），按回车后当场重试还原，一次跑完；非交互运行时则降级全新安装，加好公钥重跑即可。还原后是原面板的账号密码（忘了可用 `baihu resetpwd admin` 重置）。备份走本机快照，不需要面板密码，脚本不再询问原密码。想多台机共用一把钥匙也可以：装之前把旧机的 `~/.ssh/baihu_backup_ed25519` 拷到新机同路径，脚本会直接复用。
@@ -138,6 +148,7 @@ RESTORE_BACKUP=1 BACKUP_REPO=... bash install.sh # 已有数据时强制覆盖�
 * **面板打不开**：确认站点已 Restart，等 1~2 分钟；看 `~/www/logs/`。
 * **备份推送失败**：多半是公钥没加到备份仓库或没勾 Allow write access；手动跑一次 `bash ~/www/backup.sh` 看报错。
 * **改了面板密码后备份失败**：备份走本机快照，不需要面板账号密码，改密码不影响备份；若仍失败看任务日志里的报错（多半是 Deploy Key 或仓库问题）。
+* **备份成功没收到通知**：正常，成功不通知、只有失败才通知。失败也没收到时看任务日志：没生成通知 Token 或没启用渠道时日志里会打印提示，照提示去面板「消息推送」里生成 Token / 启用渠道。
 * **升级面板**：重跑安装命令选「升级」即可，只换主程序、不动本地数据，备份配置沿用已有（不询问不改动）；最后选自动重启（输后台邮箱密码）或手动去后台点 Restart（免交互用 `INSTALL_MODE=upgrade`，全新装 `INSTALL_MODE=fresh`）。
 * **卸载面板**：重跑安装命令选「卸载」（或 `INSTALL_MODE=uninstall`），会删程序与数据并提示把站点 Type 改回 PHP；备份仓库里的备份不受影响。
 
