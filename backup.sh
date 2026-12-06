@@ -79,27 +79,33 @@ echo "[INFO] 备份文件: $BACKUP_FILE ($BACKUP_SIZE)"
 
 # ---------- 通过 Deploy Key 推送到 GitHub ----------
 echo "[INFO] 连接备份仓库（分支: $BACKUP_BRANCH）..."
+# 备份仓库历史里全是旧 zip，全量克隆会把免费版磁盘配额撑爆（实测 2026-12-06：
+# fetch-pack 时 Disk quota exceeded）。只浅克隆最新一份，够用就行。
+# 上次克隆中断留下的半成品目录先清掉重克隆。
+if [ -d "$REPO_DIR/.git" ] && ! git -C "$REPO_DIR" rev-parse --verify -q HEAD >/dev/null 2>&1 \
+    && ! git -C "$REPO_DIR" rev-parse -q --verify "refs/remotes/origin/$BACKUP_BRANCH" >/dev/null 2>&1; then
+    echo "[INFO] 检测到上次中断的半成品克隆，清理后重新克隆"
+    rm -rf "$REPO_DIR"
+fi
 if [ ! -d "$REPO_DIR/.git" ]; then
-    if ! git clone --branch "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$REPO_DIR" 2>/dev/null; then
-        # 分支还不存在：先克隆仓库默认分支，下面会把目标分支建出来
-        git clone "$BACKUP_REPO_SSH" "$REPO_DIR" \
+    if ! git clone --depth 1 --single-branch --branch "$BACKUP_BRANCH" "$BACKUP_REPO_SSH" "$REPO_DIR" 2>/dev/null; then
+        # 分支还不存在：先浅克隆仓库默认分支，下面会把目标分支建出来
+        git clone --depth 1 "$BACKUP_REPO_SSH" "$REPO_DIR" \
             || fail "克隆备份仓库失败（Deploy Key 是否已添加到仓库并勾选 Allow write access？）"
     fi
 fi
 cd "$REPO_DIR" || fail "无法进入备份仓库目录"
 git config user.name "baihu-backup" >/dev/null 2>&1 || true
 git config user.email "baihu-backup@localhost" >/dev/null 2>&1 || true
-git fetch origin >/dev/null 2>&1 || true
-if git show-ref --verify --quiet "refs/heads/$BACKUP_BRANCH"; then
+git fetch --depth 1 origin >/dev/null 2>&1 || true
+if git show-ref --verify --quiet "refs/remotes/origin/$BACKUP_BRANCH"; then
+    # 备份仓库内容以远端为准，本地对齐到远端最新（本地未推送的备份会在下次重新打包）
+    git checkout -B "$BACKUP_BRANCH" "origin/$BACKUP_BRANCH" >/dev/null 2>&1 || fail "切换到备份分支失败: $BACKUP_BRANCH"
+elif git show-ref --verify --quiet "refs/heads/$BACKUP_BRANCH"; then
     git checkout "$BACKUP_BRANCH" >/dev/null 2>&1 || fail "切换到备份分支失败: $BACKUP_BRANCH"
-elif git show-ref --verify --quiet "refs/remotes/origin/$BACKUP_BRANCH"; then
-    git checkout -b "$BACKUP_BRANCH" "origin/$BACKUP_BRANCH" >/dev/null 2>&1 || fail "切换到备份分支失败: $BACKUP_BRANCH"
 else
     echo "[INFO] 分支 $BACKUP_BRANCH 还不存在，首次备份时自动新建"
     git checkout -b "$BACKUP_BRANCH" >/dev/null 2>&1 || git checkout --orphan "$BACKUP_BRANCH" >/dev/null 2>&1 || fail "新建备份分支失败: $BACKUP_BRANCH"
-fi
-if git ls-remote --exit-code origin "refs/heads/$BACKUP_BRANCH" >/dev/null 2>&1; then
-    git pull --ff-only origin "$BACKUP_BRANCH" || fail "拉取备份仓库失败"
 fi
 
 cp "$BACKUP_PATH" "./$BACKUP_FILE" || fail "复制备份文件失败"
