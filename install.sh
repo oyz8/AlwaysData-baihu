@@ -206,11 +206,22 @@ PYEOF
             log_ok "已从备份还原: $RESTORED_FILE"
             return 0
         fi
-    elif (cd "$BAIHU_DIR" && rm -f data/baihu.db-wal data/baihu.db-shm data/baihu.db-journal && ./baihu restore "data/backups/$(basename "$zip")"); then
-        RESTORED=1
-        RESTORED_FILE="$(basename "$zip")"
-        log_ok "已从备份还原: $RESTORED_FILE"
-        return 0
+    else
+        # 面板原生还原会把慢 SQL 日志整段打到终端刷屏：输出收进临时日志，
+        # 成功只报结果，失败才把日志尾巴打出来方便排查
+        local rlog
+        rlog=$(mktemp)
+        log_info "正在还原数据（备份大时要等一会儿，别中断）..."
+        if (cd "$BAIHU_DIR" && rm -f data/baihu.db-wal data/baihu.db-shm data/baihu.db-journal && ./baihu restore "data/backups/$(basename "$zip")") >"$rlog" 2>&1; then
+            rm -f "$rlog"
+            RESTORED=1
+            RESTORED_FILE="$(basename "$zip")"
+            log_ok "已从备份还原: $RESTORED_FILE"
+            return 0
+        fi
+        log_err "还原失败，最后几行日志:"
+        tail -n 20 "$rlog" || true
+        rm -f "$rlog"
     fi
     return 1
 }
