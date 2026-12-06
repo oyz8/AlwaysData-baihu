@@ -217,8 +217,4 @@ fi
 
 rm -rf "$SNAP_DIR"
 echo "[SUCCESS] 备份完成: $BACKUP_FILE 🎉"
-notify "备份完成
-面板: $(panel_label)
-文件: $BACKUP_FILE ($BACKUP_SIZE)
-分支: $BACKUP_BRANCH
-时间: $(date '+%Y-%m-%d %H:%M:%S')"
+# 成功不通知，只有失败才通知（见 fail）
