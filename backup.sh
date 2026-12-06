@@ -18,7 +18,7 @@ set -u
 #    KEEP_BACKUPS     默认 5
 #    通知：优先走白虎面板自己的消息推送（面板里配好渠道并生成 Token 后自动生效，
 #          脚本从数据库读 notify_token 和启用中的渠道，不用另填）；
-#          面板没配通知时回退到 PUSHPLUS_TOKEN 直推（可选，填了才推）。
+#          面板没配通知就不发（NOTIFY_MODE=off 可关）。
 #          NOTIFY_MODE=off 可关通知；NOTIFY_TOKEN/NOTIFY_CHANNEL_ID 可手动指定。
 ###########################################
 
@@ -99,14 +99,7 @@ PYEOF
 
 notify() {
     [ "${NOTIFY_MODE:-}" = "off" ] && return 0
-    # 先走面板通知，面板没配（无 Token/无渠道）再回退 PushPlus 直推
-    notify_panel "$1" && return 0
-    [ -n "${PUSHPLUS_TOKEN:-}" ] || return 0
-    local payload
-    payload=$(python3 -c "import json,sys; print(json.dumps({'token':sys.argv[1],'title':'白虎面板备份','content':sys.argv[2]}))" "$PUSHPLUS_TOKEN" "$1" 2>/dev/null)
-    curl -s -X POST "https://www.pushplus.plus/send" \
-        -H 'Content-Type: application/json' \
-        -d "$payload" >/dev/null 2>&1 || true
+    notify_panel "$1" || true
 }
 
 fail() {
