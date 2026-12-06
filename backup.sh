@@ -16,7 +16,10 @@ set -u
 #    BACKUP_REPO_SSH  git@github.com:OWNER/REPO.git（或 SSH 别名地址）
 #    BACKUP_BRANCH    备份分支，默认 main（不存在时首次备份自动新建）
 #    KEEP_BACKUPS     默认 5
-#    PUSHPLUS_TOKEN   可选，填了才推送结果
+#    通知：优先走白虎面板自己的消息推送（面板里配好渠道并生成 Token 后自动生效，
+#          脚本从数据库读 notify_token 和启用中的渠道，不用另填）；
+#          面板没配通知时回退到 PUSHPLUS_TOKEN 直推（可选，填了才推）。
+#          NOTIFY_MODE=off 可关通知；NOTIFY_TOKEN/NOTIFY_CHANNEL_ID 可手动指定。
 ###########################################
 
 CONFIG_FILE="${BAIHU_BACKUP_CONFIG:-$HOME/.config/baihu-backup.env}"
@@ -33,7 +36,53 @@ REPO_DIR="${BACKUP_WORKDIR:-$HOME/baihu-backup-repo}"
 SSH_KEY="${BACKUP_SSH_KEY:-$HOME/.ssh/baihu_backup_ed25519}"
 export GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
 
+notify_panel() {
+    # 走面板自己的消息推送：POST /api/v1/notify/send（notify-token 头鉴权）
+    # token 和渠道默认从 baihu.db 读（面板「消息推送」页生成 Token 后自动生效），
+    # 也可用 NOTIFY_TOKEN / NOTIFY_CHANNEL_ID / BH_NOTIFY_TOKEN 覆盖。
+    local token="${NOTIFY_TOKEN:-${BH_NOTIFY_TOKEN:-}}" channels="${NOTIFY_CHANNEL_ID:-}"
+    if [ -z "$token" ] || [ -z "$channels" ]; then
+        local db_info
+        db_info=$(python3 - "$WORK_DIR/data/baihu.db" <<'PYEOF' 2>/dev/null
+import sqlite3, sys
+try:
+    c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+    tok = c.execute("select value from baihu_settings where section='notify' and key='notify_token'").fetchone()
+    ids = [r[0] for r in c.execute("select id from baihu_notify_ways where enabled=1 order by created_at")]
+    print((tok[0] if tok else "") + "|" + ",".join(ids))
+except Exception:
+    print("|")
+PYEOF
+)
+        [ -z "$token" ] && token="${db_info%%|*}"
+        [ -z "$channels" ] && channels="${db_info#*|}"
+    fi
+    [ -n "$token" ] && [ -n "$channels" ] || return 1
+    local port
+    port=$(grep -oiE 'port[^0-9]*[0-9]+' "$WORK_DIR/configs/config.ini" 2>/dev/null | grep -oE '[0-9]+' | head -1)
+    port="${port:-8100}"
+    local base ok=1
+    for base in "http://127.0.0.1:$port" "https://$(whoami).alwaysdata.net"; do
+        local cid
+        IFS=',' read -ra _cids <<< "$channels"
+        for cid in "${_cids[@]}"; do
+            [ -n "$cid" ] || continue
+            if curl -s --max-time 10 -X POST "$base/api/v1/notify/send" \
+                -H 'Content-Type: application/json' -H "notify-token: $token" \
+                -d "{\"channel_id\":\"$cid\",\"title\":\"白虎面板备份\",\"text\":\"$1\"}" 2>/dev/null \
+                | grep -q '"code":200'; then
+                ok=0
+            fi
+        done
+        [ "$ok" = "0" ] && return 0
+    done
+    return 1
+}
+
 notify() {
+    [ "${NOTIFY_MODE:-}" = "off" ] && return 0
+    # 先走面板通知，面板没配（无 Token/无渠道）再回退 PushPlus 直推
+    notify_panel "$1" && return 0
     [ -n "${PUSHPLUS_TOKEN:-}" ] || return 0
     curl -s -X POST "https://www.pushplus.plus/send" \
         -H 'Content-Type: application/json' \
