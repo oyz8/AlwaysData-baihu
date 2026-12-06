@@ -29,6 +29,7 @@ set -euo pipefail
 #   AD_SITE_ID      默认自动发现（需 AD_API_KEY）
 #   BACKUP_BRANCH   备份分支（默认 main；交互时可现场填，分支不存在会自动新建）
 #   BAIHU_TUNE_SETTINGS  0=全新装后不自动调面板系统设置（默认调：按免费版规格降并发/缩日志）
+#   BAIHU_NOTIFY_TOKEN   0=全新装后不自动生成通知 Token（默认生成：备份通知靠它调面板推送）
 #   KEEP_BACKUPS    默认 5
 #   ADMIN_USERNAME  默认 admin
 #   RESTORE_BACKUP  1=从备份仓库拉取最新备份还原（交互终端里会询问，默认不还原）
@@ -917,6 +918,20 @@ print(json.dumps(p))
         fi
     else
         log_info "这个白虎版本没有内存水位等新配置项，跳过系统设置调整"
+    fi
+    # 生成通知 Token：备份脚本靠它调面板通知接口，没有它备份通知发不出去。
+    # BAIHU_NOTIFY_TOKEN=0 可关；已有 Token 时不重复生成。
+    if [ "${BAIHU_NOTIFY_TOKEN:-1}" != "0" ]; then
+        EXISTING_TOKEN=$(curl -s -b "$CK" --max-time 15 "$PROJECT_URL/api/v1/settings/notify/notify_token" \
+            | python3 -c "import sys,json; d=json.load(sys.stdin).get('data'); print(d.get('value') if isinstance(d,dict) else (d or ''))" 2>/dev/null || true)
+        if [ -n "$EXISTING_TOKEN" ]; then
+            log_info "通知 Token 已存在，不重复生成"
+        elif curl -s -b "$CK" --max-time 15 -X POST "$PROJECT_URL/api/v1/settings/notify/notify_token/generate" \
+            | python3 -c "import sys,json; assert json.load(sys.stdin).get('code')==200" 2>/dev/null; then
+            log_ok "通知 Token 已生成（在面板「消息推送」里配好渠道，备份完成就能收到通知）"
+        else
+            log_warn "通知 Token 生成失败，不影响使用，可在面板「消息推送 > 脚本」里手动生成"
+        fi
     fi
     rm -f "$CK"
 fi
