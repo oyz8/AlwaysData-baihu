@@ -98,6 +98,7 @@ ask_backup_branch() {
         ANS_BRANCH="${ANS_BRANCH:-main}"
         if git check-ref-format --branch "$ANS_BRANCH" >/dev/null 2>&1; then
             BACKUP_BRANCH="$ANS_BRANCH"
+            BACKUP_BRANCH_SET=1   # 问过一次就不再问（还原流程后面还会走到备份配置段）
             break
         fi
         echo "  分支名不合法（不能有空格和特殊符号），换个名字试试"
