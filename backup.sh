@@ -56,7 +56,7 @@ notify_panel() {
     # 走面板自己的消息推送：POST /api/v1/notify/send（notify-token 头鉴权）
     # token 和渠道默认从 baihu.db 读（面板「消息推送」页生成 Token 后自动生效），
     # 也可用 NOTIFY_TOKEN / NOTIFY_CHANNEL_ID / BH_NOTIFY_TOKEN 覆盖。
-    local token="${NOTIFY_TOKEN:-${BH_NOTIFY_TOKEN:-}}" channels="${NOTIFY_CHANNEL_ID:-}"
+    local token="${NOTIFY_TOKEN:-${BH_NOTIFY_TOKEN:-}}" channels="${NOTIFY_CHANNEL_ID:-}" channel_total=0
     if [ -z "$token" ] || [ -z "$channels" ]; then
         local db_info
         db_info=$(python3 - "$WORK_DIR/data/baihu.db" <<'PYEOF' 2>/dev/null
@@ -64,21 +64,31 @@ import sqlite3, sys
 try:
     c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
     tok = c.execute("select value from baihu_settings where section='notify' and key='notify_token'").fetchone()
-    ids = [r[0] for r in c.execute("select id from baihu_notify_ways where enabled=1 order by created_at")]
-    print((tok[0] if tok else "") + "|" + ",".join(ids))
+    rows = c.execute("select id, enabled from baihu_notify_ways order by created_at").fetchall()
+    # enabled 可能是 1 / '1' / 'true' / NULL（默认开），只有 0/'0'/'false' 算关
+    ids = [r[0] for r in rows if r[1] not in (0, '0', 'false', 'False', False)]
+    print((tok[0] if tok else "") + "|" + ",".join(ids) + "|" + str(len(rows)))
 except Exception:
-    print("|")
+    print("||0")
 PYEOF
 )
         [ -z "$token" ] && token="${db_info%%|*}"
-        [ -z "$channels" ] && channels="${db_info#*|}"
+        if [ -z "$channels" ]; then
+            local _rest="${db_info#*|}"
+            channels="${_rest%%|*}"
+            channel_total="${_rest#*|}"
+        fi
     fi
     if [ -z "$token" ]; then
         echo "[提示] 面板还没生成通知 Token，这次备份通知发不出去。请到面板「消息推送 > 脚本」里点「生成 Token」，以后备份完成就能收到通知。"
         return 1
     fi
     if [ -z "$channels" ]; then
-        echo "[提示] 面板「消息推送」里还没有启用任何通知渠道，这次备份通知发不出去。配好渠道（如 PushPlus、Telegram）并启用后就能收到。"
+        if [ "${channel_total:-0}" != "0" ]; then
+            echo "[提示] 面板「消息推送」里有通知渠道但都没启用，这次备份通知发不出去。把渠道启用后就能收到。"
+        else
+            echo "[提示] 面板「消息推送」里还没有配任何通知渠道，这次备份通知发不出去。配好渠道（如 PushPlus、Telegram）并启用后就能收到。"
+        fi
         return 1
     fi
     local port
