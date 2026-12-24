@@ -135,6 +135,7 @@ fail() {
 echo "[INFO] 开始备份..."
 [ -f "$WORK_DIR/data/baihu.db" ] || fail "未找到数据库: $WORK_DIR/data/baihu.db"
 SNAP_DIR=$(mktemp -d)
+trap 'rm -rf "$SNAP_DIR"' EXIT
 BACKUP_FILE="backup_$(date +%Y%m%d_%H%M%S).zip"
 BACKUP_PATH="$SNAP_DIR/$BACKUP_FILE"
 python3 - "$WORK_DIR" "$BACKUP_PATH" <<'PYEOF' || fail "快照打包失败"
@@ -214,6 +215,10 @@ else
     git push -u origin "$BACKUP_BRANCH" || fail "推送失败（Deploy Key 写权限？）"
     echo "[SUCCESS] 备份已推送 ✓"
 fi
+
+# 清理本地仓库旧对象：旧备份 zip 的 git 对象不回收会越滚越大、吃满磁盘配额
+git reflog expire --expire=now --all >/dev/null 2>&1 || true
+git gc --prune=now --quiet >/dev/null 2>&1 || true
 
 rm -rf "$SNAP_DIR"
 echo "[SUCCESS] 备份完成: $BACKUP_FILE 🎉"
